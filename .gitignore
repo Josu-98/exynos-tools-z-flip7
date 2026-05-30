@@ -1,0 +1,7 @@
+build-android/
+.DS_Store
+src/.DS_Store
+
+# Local dependency checkouts used by the macOS/Codex build scripts.
+external/Vulkan-Headers/
+external/Vulkan-Utility-Libraries/
