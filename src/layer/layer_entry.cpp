@@ -384,6 +384,51 @@ constexpr const char* kPipelineCacheFileName = "vortek_xclipse_pipeline_cache.bi
 constexpr bool kEnableDescriptorBufferFastPath = false;
 
 bool is_xclipse_physical(void* physical_key);
+std::string dirname_copy_local(const std::string& path);
+std::string join_path_copy_local(const std::string& lhs, const std::string& rhs);
+
+#if defined(__ANDROID__)
+void* g_standalone_backend_handle = nullptr;
+PFN_vkGetInstanceProcAddr g_standalone_backend_gipa = nullptr;
+
+PFN_vkGetInstanceProcAddr load_standalone_backend_gipa() {
+    if (g_standalone_backend_gipa) {
+        return g_standalone_backend_gipa;
+    }
+
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&load_standalone_backend_gipa), &info) == 0 ||
+        !info.dli_fname) {
+        EXYNOS_LOGW("Standalone backend load failed: could not locate layer library path.");
+        return nullptr;
+    }
+
+    const std::string backend_path = join_path_copy_local(
+        dirname_copy_local(info.dli_fname),
+        "vulkan.samsung.so");
+    void* handle = dlopen(backend_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        EXYNOS_LOGW(
+            "Standalone backend load failed for %s: %s",
+            backend_path.c_str(),
+            dlerror());
+        return nullptr;
+    }
+
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        dlsym(handle, "vkGetInstanceProcAddr"));
+    if (!gipa) {
+        EXYNOS_LOGW("Standalone backend missing vkGetInstanceProcAddr: %s", dlerror());
+        dlclose(handle);
+        return nullptr;
+    }
+
+    g_standalone_backend_handle = handle;
+    g_standalone_backend_gipa = gipa;
+    EXYNOS_LOGI("Standalone backend loaded from %s.", backend_path.c_str());
+    return g_standalone_backend_gipa;
+}
+#endif
 
 void record_virtualized_bcn_format(VkFormat format) {
     switch (format) {
@@ -2531,14 +2576,26 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
             chain_info->function != VK_LAYER_LINK_INFO)) {
         chain_info = reinterpret_cast<VkLayerInstanceCreateInfo*>(const_cast<void*>(chain_info->pNext));
     }
-    if (!chain_info || !chain_info->u.pLayerInfo) {
+    bool standalone_driver_mode = false;
+    PFN_vkGetInstanceProcAddr next_gipa = nullptr;
+    PFN_vkCreateInstance next_create_instance = nullptr;
+    if (chain_info && chain_info->u.pLayerInfo) {
+        next_gipa = chain_info->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+        next_create_instance =
+            reinterpret_cast<PFN_vkCreateInstance>(next_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
+        chain_info->u.pLayerInfo = chain_info->u.pLayerInfo->pNext;
+    } else {
+#if defined(__ANDROID__)
+        standalone_driver_mode = true;
+        next_gipa = load_standalone_backend_gipa();
+        if (next_gipa) {
+            next_create_instance =
+                reinterpret_cast<PFN_vkCreateInstance>(next_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
+        }
+#else
         return VK_ERROR_INITIALIZATION_FAILED;
+#endif
     }
-
-    PFN_vkGetInstanceProcAddr next_gipa = chain_info->u.pLayerInfo->pfnNextGetInstanceProcAddr;
-    PFN_vkCreateInstance next_create_instance =
-        reinterpret_cast<PFN_vkCreateInstance>(next_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
-    chain_info->u.pLayerInfo = chain_info->u.pLayerInfo->pNext;
 
     if (!next_create_instance) {
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -2592,7 +2649,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
         g_instance_runtime[dispatch_key(*pInstance)] = instance_runtime;
     }
     EXYNOS_LOGI(
-        "Application detected: app='%s' engine='%s' appVersion=%u engineVersion=%u api=0x%x dxvk=%d vkd3d=%d clvk=%d.",
+        "Application detected: mode=%s app='%s' engine='%s' appVersion=%u engineVersion=%u api=0x%x dxvk=%d vkd3d=%d clvk=%d.",
+        standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
         instance_runtime.application_name.c_str(),
         instance_runtime.engine_name.c_str(),
         instance_runtime.application_version,
@@ -3592,13 +3650,24 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
             chain_info->function != VK_LAYER_LINK_INFO)) {
         chain_info = reinterpret_cast<VkLayerDeviceCreateInfo*>(const_cast<void*>(chain_info->pNext));
     }
-    if (!chain_info || !chain_info->u.pLayerInfo) {
+    bool standalone_driver_mode = false;
+    PFN_vkGetInstanceProcAddr next_gipa = nullptr;
+    PFN_vkGetDeviceProcAddr next_gdpa = nullptr;
+    if (chain_info && chain_info->u.pLayerInfo) {
+        next_gipa = chain_info->u.pLayerInfo->pfnNextGetInstanceProcAddr;
+        next_gdpa = chain_info->u.pLayerInfo->pfnNextGetDeviceProcAddr;
+        chain_info->u.pLayerInfo = chain_info->u.pLayerInfo->pNext;
+    } else {
+        standalone_driver_mode = true;
+        next_gipa = instance_dispatch.get_instance_proc_addr;
+        if (next_gipa && instance != VK_NULL_HANDLE) {
+            next_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+                next_gipa(instance, "vkGetDeviceProcAddr"));
+        }
+    }
+    if (!next_gdpa) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-
-    PFN_vkGetInstanceProcAddr next_gipa = chain_info->u.pLayerInfo->pfnNextGetInstanceProcAddr;
-    PFN_vkGetDeviceProcAddr next_gdpa = chain_info->u.pLayerInfo->pfnNextGetDeviceProcAddr;
-    chain_info->u.pLayerInfo = chain_info->u.pLayerInfo->pNext;
 
     auto create_info_copy = clone_device_create_info(pCreateInfo);
     const VkDeviceCreateInfo* create_info_for_driver = pCreateInfo;
@@ -4004,7 +4073,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     prewarm_compute_runtime_if_needed(*pDevice, device_dispatch, runtime.is_xclipse);
     (void)next_gipa;
     EXYNOS_LOGI(
-        "Device runtime app context: app='%s' engine='%s' dxvk=%d dxvk2=%d vkd3d=%d clvk=%d.",
+        "Device runtime app context: mode=%s app='%s' engine='%s' dxvk=%d dxvk2=%d vkd3d=%d clvk=%d.",
+        standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
         runtime.app.application_name.c_str(),
         runtime.app.engine_name.c_str(),
         static_cast<int>(runtime.app.is_dxvk),
@@ -5830,4 +5900,10 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderL
     pVersionStruct->pfnGetPhysicalDeviceProcAddr = nullptr;
     EXYNOS_LOGI("Layer negotiation complete. Interface version=%u", pVersionStruct->loaderLayerInterfaceVersion);
     return VK_SUCCESS;
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(
+    VkInstance instance,
+    const char* pName) {
+    return vkGetInstanceProcAddr(instance, pName);
 }

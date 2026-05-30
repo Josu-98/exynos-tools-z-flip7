@@ -6,6 +6,7 @@
         vkEnumerateDeviceExtensionProperties;
         vkGetInstanceProcAddr;
         vkGetDeviceProcAddr;
+        vk_icdGetInstanceProcAddr;
         vkNegotiateLoaderLayerInterfaceVersion;
     local:
         *;
