@@ -91,6 +91,25 @@ if(ANDROID)
     find_library(ANDROID_VULKAN_LIB vulkan REQUIRED)
 endif()
 
+if(ANDROID)
+    add_library(VortekXclipseHal SHARED
+        src/hal/vortek_hwvulkan_hal.cpp
+    )
+    set_target_properties(VortekXclipseHal PROPERTIES
+        OUTPUT_NAME VortekXclipseHal
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+    )
+    target_include_directories(VortekXclipseHal PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/hal"
+        "${EXYNOS_VULKAN_INCLUDE_DIR}"
+    )
+    target_link_libraries(VortekXclipseHal PRIVATE
+        ${ANDROID_LOG_LIB}
+        dl
+    )
+endif()
+
 add_library(VkLayer_VortekXclipse SHARED
     src/layer/layer_bcn_cpu_decoder.cpp
     src/layer/layer_entry.cpp

@@ -390,6 +390,7 @@ std::string join_path_copy_local(const std::string& lhs, const std::string& rhs)
 #if defined(__ANDROID__)
 void* g_standalone_backend_handle = nullptr;
 PFN_vkGetInstanceProcAddr g_standalone_backend_gipa = nullptr;
+std::atomic<bool> g_loaded_through_icd_entry{false};
 
 PFN_vkGetInstanceProcAddr load_standalone_backend_gipa() {
     if (g_standalone_backend_gipa) {
@@ -2579,7 +2580,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
     bool standalone_driver_mode = false;
     PFN_vkGetInstanceProcAddr next_gipa = nullptr;
     PFN_vkCreateInstance next_create_instance = nullptr;
-    if (chain_info && chain_info->u.pLayerInfo) {
+    const bool force_standalone_driver_mode = g_loaded_through_icd_entry.load(std::memory_order_relaxed);
+    if (!force_standalone_driver_mode && chain_info && chain_info->u.pLayerInfo) {
         next_gipa = chain_info->u.pLayerInfo->pfnNextGetInstanceProcAddr;
         next_create_instance =
             reinterpret_cast<PFN_vkCreateInstance>(next_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
@@ -5780,6 +5782,107 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetIns
     return dispatch.get_instance_proc_addr(instance, pName);
 }
 
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
+    const VkInstanceCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkInstance* pInstance) {
+    return layer_CreateInstance(pCreateInfo, pAllocator, pInstance);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(
+    VkInstance instance,
+    const VkAllocationCallbacks* pAllocator) {
+    layer_DestroyInstance(instance, pAllocator);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDevices(
+    VkInstance instance,
+    uint32_t* pPhysicalDeviceCount,
+    VkPhysicalDevice* pPhysicalDevices) {
+    return layer_EnumeratePhysicalDevices(instance, pPhysicalDeviceCount, pPhysicalDevices);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceFeatures* pFeatures) {
+    layer_GetPhysicalDeviceFeatures(physicalDevice, pFeatures);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceFeatures2* pFeatures) {
+    layer_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceFeatures2* pFeatures) {
+    layer_GetPhysicalDeviceFeatures2KHR(physicalDevice, pFeatures);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkFormatProperties* pFormatProperties) {
+    layer_GetPhysicalDeviceFormatProperties(physicalDevice, format, pFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkFormatProperties2* pFormatProperties) {
+    layer_GetPhysicalDeviceFormatProperties2(physicalDevice, format, pFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkFormatProperties2* pFormatProperties) {
+    layer_GetPhysicalDeviceFormatProperties2KHR(physicalDevice, format, pFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkImageType type,
+    VkImageTiling tiling,
+    VkImageUsageFlags usage,
+    VkImageCreateFlags flags,
+    VkImageFormatProperties* pImageFormatProperties) {
+    return layer_GetPhysicalDeviceImageFormatProperties(
+        physicalDevice, format, type, tiling, usage, flags, pImageFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+    VkImageFormatProperties2* pImageFormatProperties) {
+    return layer_GetPhysicalDeviceImageFormatProperties2(
+        physicalDevice, pImageFormatInfo, pImageFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+    VkImageFormatProperties2* pImageFormatProperties) {
+    return layer_GetPhysicalDeviceImageFormatProperties2KHR(
+        physicalDevice, pImageFormatInfo, pImageFormatProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
+    VkPhysicalDevice physicalDevice,
+    const VkDeviceCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkDevice* pDevice) {
+    return layer_CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
+    VkDevice device,
+    const VkAllocationCallbacks* pAllocator) {
+    layer_DestroyDevice(device, pAllocator);
+}
+
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     VkDevice device,
     const char* pName) {
@@ -5905,5 +6008,6 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderL
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(
     VkInstance instance,
     const char* pName) {
+    g_loaded_through_icd_entry.store(true, std::memory_order_relaxed);
     return vkGetInstanceProcAddr(instance, pName);
 }

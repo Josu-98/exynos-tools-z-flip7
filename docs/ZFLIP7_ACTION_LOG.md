@@ -383,3 +383,265 @@ Filtrar logs:
 ```zsh
 adb logcat -d -v time -e 'VortekXclipse|Standalone backend|standalone-driver|YuzuNative|Vulkan Driver|XGL|vulkan|driver|dlopen'
 ```
+
+## 15. Fix del modo ICD standalone en Eden Debug
+
+Despues de seleccionar el driver como global en Eden Debug, BotW empezo a fallar instantaneamente con:
+
+```text
+CreateDevice: Invalid device index 0!
+Failed to initialize system (Error 5)!
+```
+
+Se capturaron tombstones `18` a `21` y logs en:
+
+```text
+/Users/josu_id/Documents/Driver Z Flip7/logs/crash_2026-05-30_instant_driver/
+```
+
+El log confirmo que el launch del juego ya no caia al driver del sistema:
+
+```text
+loading custom driver: /data/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_driver/libVkLayer_VortekXclipse.so
+```
+
+La causa probable era que el shim standalone recibia metadata de cadena de layers del loader Vulkan de Android y se comportaba como layer normal, no como ICD/shim de driver. Eso dejaba la enumeracion de `VkPhysicalDevice` vacia.
+
+Cambio aplicado:
+
+```text
+src/layer/layer_entry.cpp
+```
+
+- se agrego `g_loaded_through_icd_entry`
+- `vk_icdGetInstanceProcAddr` marca la ruta ICD
+- `layer_CreateInstance` fuerza el modo standalone cuando entra por ICD y abre `vulkan.samsung.so` desde el mismo directorio
+
+Build completado:
+
+```zsh
+scripts/build_android_macos.sh
+```
+
+Package generado:
+
+```text
+dist/Vortek_Xclipse_ZFlip7_icd_standalone_fix.zip
+```
+
+Se instalo en Eden Debug:
+
+```text
+/sdcard/Android/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_drivers/Vortek_Xclipse_ZFlip7_icd_standalone_fix.zip
+/data/user/0/dev.eden.eden_emulator.relWithDebInfo/files/gpu_driver/
+```
+
+Y se actualizo `config.ini`:
+
+```text
+driver_path=/storage/emulated/0/Android/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_drivers/Vortek_Xclipse_ZFlip7_icd_standalone_fix.zip
+```
+
+Verificacion tras relanzar Eden Debug:
+
+```text
+[ZFlip7Driver] Custom Vulkan driver load succeeded
+Vulkan Driver: - 24.0.542
+```
+
+Siguiente paso: lanzar BotW otra vez y comprobar si desaparece `Invalid device index 0`. Si desaparece, el proximo crash/log ya corresponde a una ruta Vortek/Xclipse mas real.
+
+## 16. Segundo fix: entrypoints Vulkan exportados
+
+La prueba posterior al fix ICD siguio fallando con:
+
+```text
+CreateDevice: Invalid device index 0!
+```
+
+Se verifico que el binario instalado coincidia con el build local, asi que no era un problema de instalacion. El problema encontrado fue el `exports.map`: aunque se agregaron wrappers en el codigo, el linker seguia ocultando simbolos como `vkCreateInstance` y `vkEnumeratePhysicalDevices`.
+
+Cambios:
+
+```text
+src/layer/layer_entry.cpp
+exports.map
+```
+
+Se agregaron y exportaron wrappers directos para entrypoints clave:
+
+```text
+vkCreateInstance
+vkDestroyInstance
+vkEnumeratePhysicalDevices
+vkCreateDevice
+vkDestroyDevice
+vkGetPhysicalDeviceFeatures*
+vkGetPhysicalDeviceFormatProperties*
+vkGetPhysicalDeviceImageFormatProperties*
+```
+
+Verificacion:
+
+```text
+nm -D build-android/libVkLayer_VortekXclipse.so
+```
+
+Ahora muestra `T vkCreateInstance`, `T vkEnumeratePhysicalDevices`, `T vkCreateDevice`, etc.
+
+Package generado:
+
+```text
+dist/Vortek_Xclipse_ZFlip7_exported_entrypoints_fix.zip
+```
+
+Se instalo en Eden Debug y se actualizo:
+
+```text
+driver_path=/storage/emulated/0/Android/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_drivers/Vortek_Xclipse_ZFlip7_exported_entrypoints_fix.zip
+```
+
+Verificacion de arranque:
+
+```text
+[ZFlip7Driver] Custom Vulkan driver load succeeded
+Vulkan Driver: - 24.0.542
+```
+
+Siguiente prueba: lanzar BotW con este package y revisar si `Invalid device index 0` desaparece.
+
+## 17. Prueba del fix de entrypoints y conclusion HAL
+
+Se probo BotW con:
+
+```text
+Vortek_Xclipse_ZFlip7_exported_entrypoints_fix.zip
+```
+
+El juego sigue fallando al cargar:
+
+```text
+Render.Vulkan <Error> renderer_vulkan.cpp:98:CreateDevice: Invalid device index 0!
+RendererVulkan: Vulkan initialization failed with error: VK_ERROR_INITIALIZATION_FAILED
+Core <Critical> core/core.cpp:338:Load: Failed to initialize system (Error 5)!
+```
+
+Los artefactos quedaron en:
+
+```text
+/Users/josu_id/Documents/Driver Z Flip7/logs/crash_2026-05-30_latest_exported_entrypoints/
+```
+
+Se verifico que el binario instalado coincide con el build local:
+
+```text
+17a38911b6ff75f407b3ddbd3f440cea085f4efe6377695524780235dc24ac7e
+```
+
+Nueva conclusion: el problema ya no parece ser solo falta de entrypoints Vulkan exportados. Android no carga el driver Vulkan como un ICD de escritorio; lo carga como Android Vulkan HAL. `vulkan.samsung.so` exporta `HMI`, pero `libVkLayer_VortekXclipse.so` no. Por eso, cuando adrenotools redirige `vulkan.samsung.so` hacia el layer, Android probablemente rechaza la libreria como HAL y usa el stub HAL, que enumera cero dispositivos fisicos.
+
+Siguiente direccion recomendada:
+
+```text
+crear un shim HAL real, por ejemplo libVortekXclipseHal.so,
+que exporte HMI, abra el HMI de vulkan.samsung.so y devuelva un hwvulkan_device_t envuelto.
+```
+
+Plan detallado:
+
+```text
+/Users/josu_id/Documents/Driver Z Flip7/docs/ZFLIP7_NEXT_COURSE_OF_ACTION_2026-05-30.md
+```
+
+## 18. Primer HAL shim real y prueba BotW
+
+Se implemento el primer shim HAL Android:
+
+```text
+src/hal/android_hwvulkan_compat.h
+src/hal/vortek_hwvulkan_hal.cpp
+```
+
+Tambien se agrego un target nuevo en CMake:
+
+```text
+libVortekXclipseHal.so
+```
+
+El package generado fue:
+
+```text
+dist/Vortek_Xclipse_ZFlip7_hal_forwarder_01.zip
+```
+
+Contenido verificado:
+
+```text
+meta.json
+VkLayer_vortek_xclipse.json
+vulkan.samsung.so
+libVortekXclipseHal.so
+libVkLayer_VortekXclipse.so
+```
+
+`meta.json` ahora apunta a un HAL real:
+
+```json
+{
+  "libraryName": "libVortekXclipseHal.so",
+  "layerLibrary": "libVkLayer_VortekXclipse.so"
+}
+```
+
+Verificacion local:
+
+```text
+nm -D build-android/libVortekXclipseHal.so
+000000000004a428 D HMI
+```
+
+Se instalo en Eden Debug y se actualizo:
+
+```text
+driver_path=/storage/emulated/0/Android/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_drivers/Vortek_Xclipse_ZFlip7_hal_forwarder_01.zip
+```
+
+Resultado de la prueba:
+
+```text
+VortekHal: open requested: id=vk0
+VortekHal: Loading Samsung Vulkan HAL backend from /data/data/dev.eden.eden_emulator.relWithDebInfo/files/gpu_driver/vulkan.samsung.so
+VortekHal: Backend HMI loaded: id=vulkan name=SGPU Vulkan Driver api=0x1
+VortekHal: backend open result=0
+```
+
+BotW avanzo mas que antes y llego a la zona donde antes fallaba. El error `Invalid device index 0` desaparecio.
+
+Nuevo crash:
+
+```text
+Fatal signal 11 (SIGSEGV), code 2 (SEGV_ACCERR), tid VkPipelineBuild
+```
+
+Backtrace principal:
+
+```text
+vulkan.samsung.so
+Vulkan::vk::Device::CreateGraphicsPipeline(...)
+Vulkan::GraphicsPipeline::MakePipeline(...)
+Common::StatefulThreadWorker(...)
+```
+
+Artefactos guardados:
+
+```text
+/Users/josu_id/Documents/Driver Z Flip7/logs/crash_2026-05-30_hal_forwarder_pipelinebuild_01/
+```
+
+Conclusion nueva:
+
+```text
+El bootstrap HAL esta resuelto. Ahora el crash es una ruta real de creacion de pipelines dentro de Samsung Vulkan.
+```
+
+Detalle importante: el tombstone mapea `libVortekXclipseHal.so` y `vulkan.samsung.so`, pero no mapea `libVkLayer_VortekXclipse.so`. Esto significa que el package ya carga como HAL, pero la capa Vortek aun no esta insertada en el flujo Vulkan. El siguiente paso debe ser envolver las funciones de `hwvulkan_device_t` desde el HAL, o hacer que Eden active explicitamente la layer.

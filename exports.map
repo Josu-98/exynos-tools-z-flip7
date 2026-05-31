@@ -6,6 +6,20 @@
         vkEnumerateDeviceExtensionProperties;
         vkGetInstanceProcAddr;
         vkGetDeviceProcAddr;
+        vkCreateInstance;
+        vkDestroyInstance;
+        vkEnumeratePhysicalDevices;
+        vkGetPhysicalDeviceFeatures;
+        vkGetPhysicalDeviceFeatures2;
+        vkGetPhysicalDeviceFeatures2KHR;
+        vkGetPhysicalDeviceFormatProperties;
+        vkGetPhysicalDeviceFormatProperties2;
+        vkGetPhysicalDeviceFormatProperties2KHR;
+        vkGetPhysicalDeviceImageFormatProperties;
+        vkGetPhysicalDeviceImageFormatProperties2;
+        vkGetPhysicalDeviceImageFormatProperties2KHR;
+        vkCreateDevice;
+        vkDestroyDevice;
         vk_icdGetInstanceProcAddr;
         vkNegotiateLoaderLayerInterfaceVersion;
     local:
