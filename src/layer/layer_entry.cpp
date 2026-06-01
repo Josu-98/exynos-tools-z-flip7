@@ -390,7 +390,20 @@ std::string join_path_copy_local(const std::string& lhs, const std::string& rhs)
 #if defined(__ANDROID__)
 void* g_standalone_backend_handle = nullptr;
 PFN_vkGetInstanceProcAddr g_standalone_backend_gipa = nullptr;
+PFN_vkCreateInstance g_standalone_backend_create_instance = nullptr;
 std::atomic<bool> g_loaded_through_icd_entry{false};
+
+extern "C" EXYNOS_LAYER_EXPORT void VortekXclipse_SetAndroidHalBackend(
+    PFN_vkCreateInstance backend_create_instance,
+    PFN_vkGetInstanceProcAddr backend_gipa) {
+    g_standalone_backend_create_instance = backend_create_instance;
+    g_standalone_backend_gipa = backend_gipa;
+    g_loaded_through_icd_entry.store(true, std::memory_order_relaxed);
+    EXYNOS_LOGI(
+        "Android HAL backend injected: CreateInstance=%p GetInstanceProcAddr=%p.",
+        reinterpret_cast<void*>(backend_create_instance),
+        reinterpret_cast<void*>(backend_gipa));
+}
 
 PFN_vkGetInstanceProcAddr load_standalone_backend_gipa() {
     if (g_standalone_backend_gipa) {
@@ -428,6 +441,40 @@ PFN_vkGetInstanceProcAddr load_standalone_backend_gipa() {
     g_standalone_backend_gipa = gipa;
     EXYNOS_LOGI("Standalone backend loaded from %s.", backend_path.c_str());
     return g_standalone_backend_gipa;
+}
+
+VkInstanceCreateInfo strip_loader_instance_create_infos(const VkInstanceCreateInfo* create_info) {
+    VkInstanceCreateInfo sanitized = *create_info;
+
+    while (sanitized.pNext) {
+        const auto* header = reinterpret_cast<const VkBaseInStructure*>(sanitized.pNext);
+        if (header->sType != VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO) {
+            break;
+        }
+        sanitized.pNext = header->pNext;
+    }
+    return sanitized;
+}
+
+void strip_leading_loader_device_create_infos(VkDeviceCreateInfo* create_info) {
+    if (!create_info) {
+        return;
+    }
+
+    uint32_t stripped_count = 0;
+    while (create_info->pNext) {
+        const auto* header = reinterpret_cast<const VkBaseInStructure*>(create_info->pNext);
+        if (header->sType != VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO) {
+            break;
+        }
+        create_info->pNext = header->pNext;
+        ++stripped_count;
+    }
+    if (stripped_count != 0) {
+        EXYNOS_LOGI(
+            "Standalone driver mode: stripped %u loader device create-info node(s) before forwarding vkCreateDevice.",
+            stripped_count);
+    }
 }
 #endif
 
@@ -631,6 +678,21 @@ CommandBufferHookContext make_command_buffer_hook_context() {
 
 bool has_enabled_device_extension(
     const VkDeviceCreateInfo* pCreateInfo,
+    const char* extension_name) {
+    if (!pCreateInfo || !extension_name || !pCreateInfo->ppEnabledExtensionNames) {
+        return false;
+    }
+    for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; ++i) {
+        const char* name = pCreateInfo->ppEnabledExtensionNames[i];
+        if (name && std::strcmp(name, extension_name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_enabled_instance_extension(
+    const VkInstanceCreateInfo* pCreateInfo,
     const char* extension_name) {
     if (!pCreateInfo || !extension_name || !pCreateInfo->ppEnabledExtensionNames) {
         return false;
@@ -2590,7 +2652,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
 #if defined(__ANDROID__)
         standalone_driver_mode = true;
         next_gipa = load_standalone_backend_gipa();
-        if (next_gipa) {
+        next_create_instance = g_standalone_backend_create_instance;
+        if (!next_create_instance && next_gipa) {
             next_create_instance =
                 reinterpret_cast<PFN_vkCreateInstance>(next_gipa(VK_NULL_HANDLE, "vkCreateInstance"));
         }
@@ -2600,17 +2663,75 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
     }
 
     if (!next_create_instance) {
+        EXYNOS_LOGW(
+            "vkCreateInstance cannot continue: missing next CreateInstance in %s mode (next_gipa=%p).",
+            standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+            reinterpret_cast<void*>(next_gipa));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    VkResult result = next_create_instance(pCreateInfo, pAllocator, pInstance);
+    VkInstanceCreateInfo standalone_create_info{};
+    const VkInstanceCreateInfo* backend_create_info = pCreateInfo;
+    std::vector<const char*> standalone_extensions;
+#if defined(__ANDROID__)
+    if (standalone_driver_mode) {
+        standalone_create_info = strip_loader_instance_create_infos(pCreateInfo);
+        if (standalone_create_info.enabledLayerCount != 0) {
+            EXYNOS_LOGI(
+                "Standalone driver mode: stripping %u enabled instance layer(s) before forwarding vkCreateInstance.",
+                standalone_create_info.enabledLayerCount);
+            standalone_create_info.enabledLayerCount = 0;
+            standalone_create_info.ppEnabledLayerNames = nullptr;
+        }
+#ifdef VK_EXT_LAYER_SETTINGS_EXTENSION_NAME
+        if (has_enabled_instance_extension(&standalone_create_info, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME)) {
+            standalone_extensions.reserve(standalone_create_info.enabledExtensionCount);
+            for (uint32_t i = 0; i < standalone_create_info.enabledExtensionCount; ++i) {
+                const char* name = standalone_create_info.ppEnabledExtensionNames[i];
+                if (name && std::strcmp(name, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0) {
+                    continue;
+                }
+                standalone_extensions.push_back(name);
+            }
+            EXYNOS_LOGI(
+                "Standalone driver mode: stripping %s before forwarding vkCreateInstance.",
+                VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
+            standalone_create_info.enabledExtensionCount =
+                static_cast<uint32_t>(standalone_extensions.size());
+            standalone_create_info.ppEnabledExtensionNames =
+                standalone_extensions.empty() ? nullptr : standalone_extensions.data();
+        }
+#endif
+        backend_create_info = &standalone_create_info;
+    }
+#endif
+
+    VkResult result = next_create_instance(backend_create_info, pAllocator, pInstance);
+    EXYNOS_LOGI(
+        "Backend vkCreateInstance returned result=%d instance=%p mode=%s extensions=%u layers=%u pNext=%p.",
+        static_cast<int>(result),
+        pInstance ? reinterpret_cast<void*>(*pInstance) : nullptr,
+        standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+        backend_create_info ? backend_create_info->enabledExtensionCount : 0,
+        backend_create_info ? backend_create_info->enabledLayerCount : 0,
+        backend_create_info ? backend_create_info->pNext : nullptr);
+    if (result != VK_SUCCESS) {
+        EXYNOS_LOGW("Backend vkCreateInstance failed in %s mode: result=%d",
+            standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+            static_cast<int>(result));
+    }
     if (result != VK_SUCCESS || !pInstance || *pInstance == VK_NULL_HANDLE) {
         return result;
     }
 
     InstanceDispatch dispatch{};
-    dispatch.get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+    auto queried_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
         next_gipa(*pInstance, "vkGetInstanceProcAddr"));
+    dispatch.get_instance_proc_addr = queried_gipa ? queried_gipa : next_gipa;
+    if (!queried_gipa) {
+        EXYNOS_LOGW(
+            "Backend did not return vkGetInstanceProcAddr through GIPA(instance,...); using injected/next GIPA directly.");
+    }
     dispatch.destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(
         next_gipa(*pInstance, "vkDestroyInstance"));
     dispatch.create_device = reinterpret_cast<PFN_vkCreateDevice>(
@@ -2643,6 +2764,27 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
     dispatch.get_physical_device_image_format_properties2_khr = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2KHR>(
         next_gipa(*pInstance, "vkGetPhysicalDeviceImageFormatProperties2KHR"));
 #endif
+
+    EXYNOS_LOGI(
+        "Instance dispatch populated: instance=%p gipa=%p destroy=%p createDevice=%p enumeratePhysical=%p props=%p props2=%p features=%p features2=%p imageFormat=%p imageFormat2=%p.",
+        reinterpret_cast<void*>(*pInstance),
+        reinterpret_cast<void*>(dispatch.get_instance_proc_addr),
+        reinterpret_cast<void*>(dispatch.destroy_instance),
+        reinterpret_cast<void*>(dispatch.create_device),
+        reinterpret_cast<void*>(dispatch.enumerate_physical_devices),
+        reinterpret_cast<void*>(dispatch.get_physical_device_properties),
+        reinterpret_cast<void*>(dispatch.get_physical_device_properties2),
+        reinterpret_cast<void*>(dispatch.get_physical_device_features),
+        reinterpret_cast<void*>(dispatch.get_physical_device_features2),
+        reinterpret_cast<void*>(dispatch.get_physical_device_image_format_properties),
+        reinterpret_cast<void*>(dispatch.get_physical_device_image_format_properties2));
+    if (!dispatch.enumerate_physical_devices || !dispatch.create_device) {
+        EXYNOS_LOGW(
+            "Instance dispatch missing critical entrypoint(s): enumeratePhysical=%p createDevice=%p mode=%s.",
+            reinterpret_cast<void*>(dispatch.enumerate_physical_devices),
+            reinterpret_cast<void*>(dispatch.create_device),
+            standalone_driver_mode ? "standalone-driver" : "vulkan-layer");
+    }
 
     InstanceRuntime instance_runtime = make_instance_runtime(pCreateInfo);
     {
@@ -2709,16 +2851,28 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDevices(
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it = g_instance_dispatch.find(dispatch_key(instance));
         if (it == g_instance_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkEnumeratePhysicalDevices early return: missing instance dispatch for instance=%p.",
+                reinterpret_cast<void*>(instance));
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
     }
 
     if (!dispatch.enumerate_physical_devices) {
+        EXYNOS_LOGW(
+            "vkEnumeratePhysicalDevices early return: backend enumerate function is null for instance=%p.",
+            reinterpret_cast<void*>(instance));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     VkResult result = dispatch.enumerate_physical_devices(instance, pPhysicalDeviceCount, pPhysicalDevices);
+    EXYNOS_LOGI(
+        "Backend vkEnumeratePhysicalDevices returned result=%d count=%u list=%d instance=%p.",
+        static_cast<int>(result),
+        pPhysicalDeviceCount ? *pPhysicalDeviceCount : 0,
+        pPhysicalDevices ? 1 : 0,
+        reinterpret_cast<void*>(instance));
     if (result == VK_SUCCESS && pPhysicalDevices && pPhysicalDeviceCount) {
         std::lock_guard<std::shared_mutex> guard(g_lock);
         for (uint32_t i = 0; i < *pPhysicalDeviceCount; ++i) {
@@ -2731,6 +2885,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDevices(
                 dispatch.get_physical_device_properties(pPhysicalDevices[i], &props);
                 phys_runtime.vendor_id = props.vendorID;
                 phys_runtime.is_xclipse = (props.vendorID == 0x144D) || (std::strstr(props.deviceName, "Xclipse") != nullptr);
+                EXYNOS_LOGI(
+                    "Physical device[%u]=%p vendor=0x%04x device='%s' xclipse=%d.",
+                    i,
+                    reinterpret_cast<void*>(pPhysicalDevices[i]),
+                    props.vendorID,
+                    props.deviceName,
+                    static_cast<int>(phys_runtime.is_xclipse));
             }
             phys_runtime.driver_id = query_physical_driver_id(pPhysicalDevices[i], dispatch);
             g_physical_runtime[phys_key] = phys_runtime;
@@ -3629,10 +3790,17 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it_map = g_physical_to_instance.find(dispatch_key(physicalDevice));
         if (it_map == g_physical_to_instance.end()) {
+            EXYNOS_LOGW(
+                "vkCreateDevice early return: missing physical-to-instance mapping for physical=%p.",
+                reinterpret_cast<void*>(physicalDevice));
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         auto it_inst = g_instance_dispatch.find(it_map->second);
         if (it_inst == g_instance_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateDevice early return: missing instance dispatch for physical=%p instanceKey=%p.",
+                reinterpret_cast<void*>(physicalDevice),
+                it_map->second);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         auto it_inst_handle = g_physical_to_instance_handle.find(dispatch_key(physicalDevice));
@@ -3643,6 +3811,10 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     }
 
     if (!instance_dispatch.create_device) {
+        EXYNOS_LOGW(
+            "vkCreateDevice early return: backend create_device is null for physical=%p instance=%p.",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(instance));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
@@ -3668,11 +3840,30 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         }
     }
     if (!next_gdpa) {
+        EXYNOS_LOGW(
+            "vkCreateDevice early return: missing next GetDeviceProcAddr in %s mode for physical=%p instance=%p gipa=%p.",
+            standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(instance),
+            reinterpret_cast<void*>(next_gipa));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     auto create_info_copy = clone_device_create_info(pCreateInfo);
     const VkDeviceCreateInfo* create_info_for_driver = pCreateInfo;
+    if (standalone_driver_mode) {
+#if defined(__ANDROID__)
+        strip_leading_loader_device_create_infos(create_info_copy.ptr());
+#endif
+        if (create_info_copy.enabledLayerCount != 0) {
+            EXYNOS_LOGI(
+                "Standalone driver mode: stripping %u enabled device layer(s) before forwarding vkCreateDevice.",
+                create_info_copy.enabledLayerCount);
+            create_info_copy.enabledLayerCount = 0;
+            create_info_copy.ppEnabledLayerNames = nullptr;
+        }
+        create_info_for_driver = create_info_copy.ptr();
+    }
     bool descriptor_buffer_feature_requested =
         device_create_requests_descriptor_buffer_feature(pCreateInfo);
     bool buffer_device_address_feature_requested =
@@ -3789,6 +3980,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         create_info_for_driver,
         pAllocator,
         pDevice);
+    if (result != VK_SUCCESS) {
+        EXYNOS_LOGW(
+            "Backend vkCreateDevice failed in %s mode: result=%d extensions=%u layers=%u pNext=%p",
+            standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+            static_cast<int>(result),
+            create_info_for_driver ? create_info_for_driver->enabledExtensionCount : 0,
+            create_info_for_driver ? create_info_for_driver->enabledLayerCount : 0,
+            create_info_for_driver ? create_info_for_driver->pNext : nullptr);
+    }
     if (result != VK_SUCCESS || !pDevice || *pDevice == VK_NULL_HANDLE) {
         return result;
     }

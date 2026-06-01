@@ -13,6 +13,8 @@
 #define VORTEK_HAL_LOGW(...) __android_log_print(ANDROID_LOG_WARN, VORTEK_HAL_LOG_TAG, __VA_ARGS__)
 #define VORTEK_HAL_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, VORTEK_HAL_LOG_TAG, __VA_ARGS__)
 
+extern "C" hwvulkan_module_t HMI;
+
 namespace {
 
 struct BackendState {
@@ -21,7 +23,24 @@ struct BackendState {
     std::string path;
 };
 
+struct LayerState {
+    void* handle = nullptr;
+    PFN_vkCreateInstance create_instance = nullptr;
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
+    std::string path;
+};
+
+struct WrappedVulkanDevice {
+    hwvulkan_device_t device{};
+    hwvulkan_device_t* backend_device = nullptr;
+};
+
+using SetAndroidHalBackendFn = void (*)(
+    PFN_vkCreateInstance backend_create_instance,
+    PFN_vkGetInstanceProcAddr backend_gipa);
+
 BackendState g_backend;
+LayerState g_layer;
 
 std::string dirname_of(const char* path) {
     if (!path) {
@@ -83,6 +102,75 @@ bool load_backend() {
     return true;
 }
 
+bool load_layer(
+    PFN_vkCreateInstance backend_create_instance,
+    PFN_vkGetInstanceProcAddr backend_gipa) {
+    if (g_layer.create_instance && g_layer.get_instance_proc_addr) {
+        return true;
+    }
+
+    const std::string shim_dir = own_library_dir();
+    g_layer.path = shim_dir.empty() ? "libVkLayer_VortekXclipse.so" : shim_dir + "/libVkLayer_VortekXclipse.so";
+
+    VORTEK_HAL_LOGI("Loading Vortek layer from %s", g_layer.path.c_str());
+    g_layer.handle = dlopen(g_layer.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!g_layer.handle) {
+        VORTEK_HAL_LOGE("dlopen layer failed: %s", dlerror());
+        return false;
+    }
+
+    dlerror();
+    auto set_backend = reinterpret_cast<SetAndroidHalBackendFn>(
+        dlsym(g_layer.handle, "VortekXclipse_SetAndroidHalBackend"));
+    const char* set_backend_error = dlerror();
+    if (set_backend_error || !set_backend) {
+        VORTEK_HAL_LOGE("Layer backend injection symbol lookup failed: %s", set_backend_error ? set_backend_error : "null symbol");
+        return false;
+    }
+
+    dlerror();
+    g_layer.create_instance = reinterpret_cast<PFN_vkCreateInstance>(
+        dlsym(g_layer.handle, "vkCreateInstance"));
+    const char* create_instance_error = dlerror();
+    if (create_instance_error || !g_layer.create_instance) {
+        VORTEK_HAL_LOGE("Layer vkCreateInstance lookup failed: %s", create_instance_error ? create_instance_error : "null symbol");
+        return false;
+    }
+
+    dlerror();
+    g_layer.get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        dlsym(g_layer.handle, "vkGetInstanceProcAddr"));
+    const char* gipa_error = dlerror();
+    if (gipa_error || !g_layer.get_instance_proc_addr) {
+        VORTEK_HAL_LOGE("Layer vkGetInstanceProcAddr lookup failed: %s", gipa_error ? gipa_error : "null symbol");
+        return false;
+    }
+
+    set_backend(backend_create_instance, backend_gipa);
+    VORTEK_HAL_LOGI(
+        "Vortek layer loaded and backend injected: layer_create_instance=%p layer_gipa=%p backend_create_instance=%p backend_gipa=%p",
+        reinterpret_cast<void*>(g_layer.create_instance),
+        reinterpret_cast<void*>(g_layer.get_instance_proc_addr),
+        reinterpret_cast<void*>(backend_create_instance),
+        reinterpret_cast<void*>(backend_gipa));
+    return true;
+}
+
+int wrapped_close(hw_device_t* device) {
+    auto* wrapped = reinterpret_cast<WrappedVulkanDevice*>(device);
+    if (!wrapped) {
+        return 0;
+    }
+
+    int result = 0;
+    if (wrapped->backend_device && wrapped->backend_device->common.close) {
+        result = wrapped->backend_device->common.close(&wrapped->backend_device->common);
+        VORTEK_HAL_LOGI("backend close result=%d", result);
+    }
+    delete wrapped;
+    return result;
+}
+
 int vortek_open(const hw_module_t* module, const char* id, hw_device_t** device) {
     (void)module;
     VORTEK_HAL_LOGI("open requested: id=%s", id ? id : "(null)");
@@ -102,8 +190,49 @@ int vortek_open(const hw_module_t* module, const char* id, hw_device_t** device)
         return -EINVAL;
     }
 
-    int result = g_backend.module->common.methods->open(&g_backend.module->common, id, device);
-    VORTEK_HAL_LOGI("backend open result=%d device=%p", result, device ? *device : nullptr);
+    hw_device_t* backend_hw_device = nullptr;
+    int result = g_backend.module->common.methods->open(&g_backend.module->common, id, &backend_hw_device);
+    VORTEK_HAL_LOGI("backend open result=%d device=%p", result, backend_hw_device);
+    if (result != 0 || !backend_hw_device) {
+        return result != 0 ? result : -EINVAL;
+    }
+
+    auto* backend_device = reinterpret_cast<hwvulkan_device_t*>(backend_hw_device);
+    if (!backend_device->CreateInstance || !backend_device->GetInstanceProcAddr) {
+        VORTEK_HAL_LOGE(
+            "backend device missing required entrypoints: CreateInstance=%p GetInstanceProcAddr=%p",
+            reinterpret_cast<void*>(backend_device->CreateInstance),
+            reinterpret_cast<void*>(backend_device->GetInstanceProcAddr));
+        if (backend_device->common.close) {
+            backend_device->common.close(&backend_device->common);
+        }
+        return -EINVAL;
+    }
+
+    if (!load_layer(backend_device->CreateInstance, backend_device->GetInstanceProcAddr)) {
+        if (backend_device->common.close) {
+            backend_device->common.close(&backend_device->common);
+        }
+        return -EINVAL;
+    }
+
+    auto* wrapped = new WrappedVulkanDevice();
+    wrapped->backend_device = backend_device;
+    wrapped->device.common = backend_device->common;
+    wrapped->device.common.module = const_cast<hw_module_t*>(&HMI.common);
+    wrapped->device.common.close = wrapped_close;
+    wrapped->device.CreateInstance = g_layer.create_instance;
+    wrapped->device.GetInstanceProcAddr = g_layer.get_instance_proc_addr;
+    wrapped->device.EnumerateInstanceExtensionProperties =
+        backend_device->EnumerateInstanceExtensionProperties;
+
+    *device = &wrapped->device.common;
+    VORTEK_HAL_LOGI(
+        "returning wrapped device=%p backend=%p layer_CreateInstance=%p layer_GIPA=%p",
+        *device,
+        backend_device,
+        reinterpret_cast<void*>(wrapped->device.CreateInstance),
+        reinterpret_cast<void*>(wrapped->device.GetInstanceProcAddr));
     return result;
 }
 
@@ -126,4 +255,3 @@ extern "C" __attribute__((visibility("default"))) hwvulkan_module_t HMI = {
         .reserved = {},
     },
 };
-

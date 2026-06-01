@@ -37,7 +37,11 @@ typedef struct hw_module_t {
     const char* author;
     hw_module_methods_t* methods;
     void* dso;
+#ifdef __LP64__
+    uint64_t reserved[32 - 7];
+#else
     uint32_t reserved[32 - 7];
+#endif
 } hw_module_t;
 
 typedef struct hw_module_methods_t {
@@ -48,7 +52,11 @@ typedef struct hw_device_t {
     uint32_t tag;
     uint32_t version;
     hw_module_t* module;
+#ifdef __LP64__
+    uint64_t reserved[12];
+#else
     uint32_t reserved[12];
+#endif
     int (*close)(hw_device_t* device);
 } hw_device_t;
 
@@ -62,4 +70,3 @@ typedef struct hwvulkan_device_t {
     PFN_vkCreateInstance CreateInstance;
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr;
 } hwvulkan_device_t;
-
