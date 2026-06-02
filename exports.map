@@ -47,6 +47,13 @@
         vkGetPhysicalDeviceImageFormatProperties2KHR;
         vkCreateDevice;
         vkDestroyDevice;
+        vkCreateSwapchainKHR;
+        vkDestroySwapchainKHR;
+        vkGetSwapchainImagesKHR;
+        vkAcquireNextImageKHR;
+        vkAcquireNextImage2KHR;
+        vkGetDeviceGroupPresentCapabilitiesKHR;
+        vkGetDeviceGroupSurfacePresentModesKHR;
         vk_icdGetInstanceProcAddr;
         vkNegotiateLoaderLayerInterfaceVersion;
         VortekXclipse_SetAndroidHalBackend;
