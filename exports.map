@@ -1,6 +1,7 @@
 {
     global:
         vkEnumerateInstanceLayerProperties;
+        vkEnumerateInstanceVersion;
         vkEnumerateDeviceLayerProperties;
         vkEnumerateInstanceExtensionProperties;
         vkEnumerateDeviceExtensionProperties;
@@ -9,6 +10,26 @@
         vkCreateInstance;
         vkDestroyInstance;
         vkEnumeratePhysicalDevices;
+        vkEnumeratePhysicalDeviceGroups;
+        vkEnumeratePhysicalDeviceGroupsKHR;
+        vkGetPhysicalDeviceProperties;
+        vkGetPhysicalDeviceProperties2;
+        vkGetPhysicalDeviceProperties2KHR;
+        vkGetPhysicalDeviceQueueFamilyProperties;
+        vkGetPhysicalDeviceQueueFamilyProperties2;
+        vkGetPhysicalDeviceQueueFamilyProperties2KHR;
+        vkGetPhysicalDeviceMemoryProperties;
+        vkGetPhysicalDeviceMemoryProperties2;
+        vkGetPhysicalDeviceMemoryProperties2KHR;
+        vkGetPhysicalDeviceSparseImageFormatProperties;
+        vkGetPhysicalDeviceSparseImageFormatProperties2;
+        vkGetPhysicalDeviceSparseImageFormatProperties2KHR;
+        vkGetPhysicalDeviceExternalBufferProperties;
+        vkGetPhysicalDeviceExternalBufferPropertiesKHR;
+        vkGetPhysicalDeviceExternalSemaphoreProperties;
+        vkGetPhysicalDeviceExternalSemaphorePropertiesKHR;
+        vkGetPhysicalDeviceExternalFenceProperties;
+        vkGetPhysicalDeviceExternalFencePropertiesKHR;
         vkGetPhysicalDeviceFeatures;
         vkGetPhysicalDeviceFeatures2;
         vkGetPhysicalDeviceFeatures2KHR;

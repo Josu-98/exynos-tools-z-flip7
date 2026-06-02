@@ -524,6 +524,18 @@ struct VmaRuntimeInitInputs {
     InstanceDispatch instance_dispatch{};
 };
 
+void* instance_key(VkInstance instance) {
+    return reinterpret_cast<void*>(instance);
+}
+
+void* physical_key(VkPhysicalDevice physical_device) {
+    return reinterpret_cast<void*>(physical_device);
+}
+
+void* device_key(VkDevice device) {
+    return reinterpret_cast<void*>(device);
+}
+
 std::string dirname_copy_local(const std::string& path) {
     size_t slash = path.find_last_of("/\\");
     if (slash == std::string::npos) {
@@ -629,7 +641,7 @@ bool gather_vma_runtime_init_inputs(void* device_key, VmaRuntimeInitInputs* out_
         return false;
     }
 
-    auto it_instance_dispatch = g_instance_dispatch.find(dispatch_key(it_instance_handle->second));
+    auto it_instance_dispatch = g_instance_dispatch.find(instance_key(it_instance_handle->second));
     if (it_instance_dispatch == g_instance_dispatch.end()) {
         return false;
     }
@@ -962,8 +974,14 @@ bool get_instance_dispatch_for_physical(
     }
 
     std::shared_lock<std::shared_mutex> guard(g_lock);
-    auto phys_key = dispatch_key(physicalDevice);
-    auto it_map = g_physical_to_instance.find(phys_key);
+    auto phys_raw_key = physical_key(physicalDevice);
+    auto phys_dispatch_key = dispatch_key(physicalDevice);
+    auto lookup_key = phys_raw_key;
+    auto it_map = g_physical_to_instance.find(lookup_key);
+    if (it_map == g_physical_to_instance.end() && phys_dispatch_key != phys_raw_key) {
+        lookup_key = phys_dispatch_key;
+        it_map = g_physical_to_instance.find(lookup_key);
+    }
     if (it_map == g_physical_to_instance.end()) {
         return false;
     }
@@ -973,7 +991,7 @@ bool get_instance_dispatch_for_physical(
     }
     *out_dispatch = it_inst->second;
     if (out_instance) {
-        auto it_inst_handle = g_physical_to_instance_handle.find(phys_key);
+        auto it_inst_handle = g_physical_to_instance_handle.find(lookup_key);
         *out_instance = (it_inst_handle != g_physical_to_instance_handle.end()) ? it_inst_handle->second : VK_NULL_HANDLE;
     }
     return true;
@@ -997,6 +1015,29 @@ bool get_any_instance_dispatch(
         *out_instance = reinterpret_cast<VkInstance>(it->first);
     }
     return true;
+}
+
+bool get_property_query_dispatch(
+    const char* api_name,
+    VkPhysicalDevice physicalDevice,
+    InstanceDispatch* out_dispatch) {
+    if (get_instance_dispatch_for_physical(physicalDevice, out_dispatch, nullptr)) {
+        return true;
+    }
+
+    if (get_any_instance_dispatch(out_dispatch, nullptr)) {
+        EXYNOS_LOGW(
+            "%s: missing physical-to-instance mapping for physical=%p; using live instance fallback.",
+            api_name ? api_name : "physical-device property query",
+            reinterpret_cast<void*>(physicalDevice));
+        return true;
+    }
+
+    EXYNOS_LOGW(
+        "%s: no instance dispatch available for physical=%p.",
+        api_name ? api_name : "physical-device property query",
+        reinterpret_cast<void*>(physicalDevice));
+    return false;
 }
 
 bool compute_virtual_bc_feature_enabled(
@@ -2789,8 +2830,8 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateInstance(
     InstanceRuntime instance_runtime = make_instance_runtime(pCreateInfo);
     {
         std::lock_guard<std::shared_mutex> guard(g_lock);
-        g_instance_dispatch[dispatch_key(*pInstance)] = dispatch;
-        g_instance_runtime[dispatch_key(*pInstance)] = instance_runtime;
+        g_instance_dispatch[instance_key(*pInstance)] = dispatch;
+        g_instance_runtime[instance_key(*pInstance)] = instance_runtime;
     }
     EXYNOS_LOGI(
         "Application detected: mode=%s app='%s' engine='%s' appVersion=%u engineVersion=%u api=0x%x dxvk=%d vkd3d=%d clvk=%d.",
@@ -2812,15 +2853,15 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyInstance(
     InstanceDispatch dispatch{};
     {
         std::lock_guard<std::shared_mutex> guard(g_lock);
-        auto it = g_instance_dispatch.find(dispatch_key(instance));
+        auto it = g_instance_dispatch.find(instance_key(instance));
         if (it == g_instance_dispatch.end()) {
             return;
         }
         dispatch = it->second;
         g_instance_dispatch.erase(it);
-        g_instance_runtime.erase(dispatch_key(instance));
+        g_instance_runtime.erase(instance_key(instance));
         for (auto phys_it = g_physical_to_instance.begin(); phys_it != g_physical_to_instance.end();) {
-            if (phys_it->second == dispatch_key(instance)) {
+            if (phys_it->second == instance_key(instance)) {
                 for (auto cache_it = g_bcn_native_support_cache.begin(); cache_it != g_bcn_native_support_cache.end();) {
                     if (cache_it->first.physical == phys_it->first) {
                         cache_it = g_bcn_native_support_cache.erase(cache_it);
@@ -2849,7 +2890,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDevices(
     InstanceDispatch dispatch{};
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_instance_dispatch.find(dispatch_key(instance));
+        auto it = g_instance_dispatch.find(instance_key(instance));
         if (it == g_instance_dispatch.end()) {
             EXYNOS_LOGW(
                 "vkEnumeratePhysicalDevices early return: missing instance dispatch for instance=%p.",
@@ -2876,9 +2917,14 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDevices(
     if (result == VK_SUCCESS && pPhysicalDevices && pPhysicalDeviceCount) {
         std::lock_guard<std::shared_mutex> guard(g_lock);
         for (uint32_t i = 0; i < *pPhysicalDeviceCount; ++i) {
-            auto phys_key = dispatch_key(pPhysicalDevices[i]);
-            g_physical_to_instance[phys_key] = dispatch_key(instance);
-            g_physical_to_instance_handle[phys_key] = instance;
+            auto phys_raw_key = physical_key(pPhysicalDevices[i]);
+            auto phys_dispatch_key = dispatch_key(pPhysicalDevices[i]);
+            g_physical_to_instance[phys_raw_key] = instance_key(instance);
+            g_physical_to_instance_handle[phys_raw_key] = instance;
+            if (phys_dispatch_key != phys_raw_key) {
+                g_physical_to_instance[phys_dispatch_key] = instance_key(instance);
+                g_physical_to_instance_handle[phys_dispatch_key] = instance;
+            }
             PhysicalRuntime phys_runtime{};
             if (dispatch.get_physical_device_properties) {
                 VkPhysicalDeviceProperties props{};
@@ -2894,10 +2940,432 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDevices(
                     static_cast<int>(phys_runtime.is_xclipse));
             }
             phys_runtime.driver_id = query_physical_driver_id(pPhysicalDevices[i], dispatch);
-            g_physical_runtime[phys_key] = phys_runtime;
+            g_physical_runtime[phys_raw_key] = phys_runtime;
+            if (phys_dispatch_key != phys_raw_key) {
+                g_physical_runtime[phys_dispatch_key] = phys_runtime;
+            }
         }
     }
     return result;
+}
+
+void normalize_physical_device_api_version(
+    const char* api_name,
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties* properties) {
+    if (!properties || properties->apiVersion >= VK_API_VERSION_1_1) {
+        return;
+    }
+
+    EXYNOS_LOGW(
+        "%s: physical=%p backend apiVersion=0x%x below Vulkan 1.1; reporting apiVersion=0x%x.",
+        api_name ? api_name : "vkGetPhysicalDeviceProperties",
+        reinterpret_cast<void*>(physicalDevice),
+        properties->apiVersion,
+        VK_API_VERSION_1_1);
+    properties->apiVersion = VK_API_VERSION_1_1;
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceProperties(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties* pProperties) {
+    if (!pProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    if (!get_property_query_dispatch("vkGetPhysicalDeviceProperties", physicalDevice, &dispatch) ||
+        !dispatch.get_physical_device_properties) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceProperties: backend property function unavailable for physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
+        std::memset(pProperties, 0, sizeof(*pProperties));
+        return;
+    }
+
+    dispatch.get_physical_device_properties(physicalDevice, pProperties);
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceProperties: physical=%p backend apiVersion=0x%x vendor=0x%04x device='%s'.",
+        reinterpret_cast<void*>(physicalDevice),
+        pProperties->apiVersion,
+        pProperties->vendorID,
+        pProperties->deviceName);
+    normalize_physical_device_api_version(
+        "vkGetPhysicalDeviceProperties", physicalDevice, pProperties);
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties2* pProperties) {
+    if (!pProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    if (!get_property_query_dispatch("vkGetPhysicalDeviceProperties2", physicalDevice, &dispatch)) {
+        std::memset(&pProperties->properties, 0, sizeof(pProperties->properties));
+        return;
+    }
+
+    if (dispatch.get_physical_device_properties2) {
+        dispatch.get_physical_device_properties2(physicalDevice, pProperties);
+    } else if (dispatch.get_physical_device_properties) {
+        dispatch.get_physical_device_properties(physicalDevice, &pProperties->properties);
+    } else {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceProperties2: backend property function unavailable for physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
+        std::memset(&pProperties->properties, 0, sizeof(pProperties->properties));
+    }
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceProperties2: physical=%p backend apiVersion=0x%x vendor=0x%04x device='%s'.",
+        reinterpret_cast<void*>(physicalDevice),
+        pProperties->properties.apiVersion,
+        pProperties->properties.vendorID,
+        pProperties->properties.deviceName);
+    normalize_physical_device_api_version(
+        "vkGetPhysicalDeviceProperties2", physicalDevice, &pProperties->properties);
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties2* pProperties) {
+    if (!pProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    if (!get_property_query_dispatch("vkGetPhysicalDeviceProperties2KHR", physicalDevice, &dispatch)) {
+        std::memset(&pProperties->properties, 0, sizeof(pProperties->properties));
+        return;
+    }
+
+#ifdef VK_KHR_get_physical_device_properties2
+    if (dispatch.get_physical_device_properties2_khr) {
+        dispatch.get_physical_device_properties2_khr(physicalDevice, pProperties);
+        EXYNOS_LOGI(
+            "vkGetPhysicalDeviceProperties2KHR: physical=%p backend apiVersion=0x%x vendor=0x%04x device='%s'.",
+            reinterpret_cast<void*>(physicalDevice),
+            pProperties->properties.apiVersion,
+            pProperties->properties.vendorID,
+            pProperties->properties.deviceName);
+        normalize_physical_device_api_version(
+            "vkGetPhysicalDeviceProperties2KHR", physicalDevice, &pProperties->properties);
+        return;
+    }
+#endif
+    layer_GetPhysicalDeviceProperties2(physicalDevice, pProperties);
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceQueueFamilyProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties2* pQueueFamilyProperties) {
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        if (pQueueFamilyPropertyCount) {
+            *pQueueFamilyPropertyCount = 0;
+        }
+        return;
+    }
+
+    auto queue_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2KHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceQueueFamilyProperties2KHR"));
+    if (!queue_props2) {
+        queue_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2KHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceQueueFamilyProperties2"));
+    }
+    if (queue_props2) {
+        queue_props2(physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
+    } else if (pQueueFamilyPropertyCount) {
+        *pQueueFamilyPropertyCount = 0;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceQueueFamilyProperties(
+    VkPhysicalDevice physicalDevice,
+    uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties* pQueueFamilyProperties) {
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        if (pQueueFamilyPropertyCount) {
+            *pQueueFamilyPropertyCount = 0;
+        }
+        return;
+    }
+
+    auto queue_props = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+    if (queue_props) {
+        queue_props(physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
+    } else if (pQueueFamilyPropertyCount) {
+        *pQueueFamilyPropertyCount = 0;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceMemoryProperties2* pMemoryProperties) {
+    if (!pMemoryProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        std::memset(&pMemoryProperties->memoryProperties, 0, sizeof(pMemoryProperties->memoryProperties));
+        return;
+    }
+
+    auto memory_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceMemoryProperties2KHR"));
+    if (!memory_props2) {
+        memory_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceMemoryProperties2"));
+    }
+    if (memory_props2) {
+        memory_props2(physicalDevice, pMemoryProperties);
+    } else {
+        std::memset(&pMemoryProperties->memoryProperties, 0, sizeof(pMemoryProperties->memoryProperties));
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceMemoryProperties* pMemoryProperties) {
+    if (!pMemoryProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        std::memset(pMemoryProperties, 0, sizeof(*pMemoryProperties));
+        return;
+    }
+
+    auto memory_props = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceMemoryProperties"));
+    if (memory_props) {
+        memory_props(physicalDevice, pMemoryProperties);
+    } else {
+        std::memset(pMemoryProperties, 0, sizeof(*pMemoryProperties));
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceSparseImageFormatProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceSparseImageFormatInfo2* pFormatInfo,
+    uint32_t* pPropertyCount,
+    VkSparseImageFormatProperties2* pProperties) {
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        if (pPropertyCount) {
+            *pPropertyCount = 0;
+        }
+        return;
+    }
+
+    auto sparse_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceSparseImageFormatProperties2KHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceSparseImageFormatProperties2KHR"));
+    if (!sparse_props2) {
+        sparse_props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceSparseImageFormatProperties2KHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceSparseImageFormatProperties2"));
+    }
+    if (sparse_props2) {
+        sparse_props2(physicalDevice, pFormatInfo, pPropertyCount, pProperties);
+    } else if (pPropertyCount) {
+        *pPropertyCount = 0;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceSparseImageFormatProperties(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkImageType type,
+    VkSampleCountFlagBits samples,
+    VkImageUsageFlags usage,
+    VkImageTiling tiling,
+    uint32_t* pPropertyCount,
+    VkSparseImageFormatProperties* pProperties) {
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        if (pPropertyCount) {
+            *pPropertyCount = 0;
+        }
+        return;
+    }
+
+    auto sparse_props = reinterpret_cast<PFN_vkGetPhysicalDeviceSparseImageFormatProperties>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceSparseImageFormatProperties"));
+    if (sparse_props) {
+        sparse_props(physicalDevice, format, type, samples, usage, tiling, pPropertyCount, pProperties);
+    } else if (pPropertyCount) {
+        *pPropertyCount = 0;
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceExternalBufferPropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalBufferInfo* pExternalBufferInfo,
+    VkExternalBufferProperties* pExternalBufferProperties) {
+    if (!pExternalBufferProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        pExternalBufferProperties->externalMemoryProperties = VkExternalMemoryProperties{};
+        return;
+    }
+
+    auto external_buffer_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalBufferPropertiesKHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalBufferPropertiesKHR"));
+    if (!external_buffer_props) {
+        external_buffer_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalBufferPropertiesKHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalBufferProperties"));
+    }
+    if (external_buffer_props) {
+        external_buffer_props(physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
+    } else {
+        pExternalBufferProperties->externalMemoryProperties = VkExternalMemoryProperties{};
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceExternalSemaphorePropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalSemaphoreInfo* pExternalSemaphoreInfo,
+    VkExternalSemaphoreProperties* pExternalSemaphoreProperties) {
+    if (!pExternalSemaphoreProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        *pExternalSemaphoreProperties = VkExternalSemaphoreProperties{};
+        return;
+    }
+
+    auto external_semaphore_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR"));
+    if (!external_semaphore_props) {
+        external_semaphore_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphorePropertiesKHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalSemaphoreProperties"));
+    }
+    if (external_semaphore_props) {
+        external_semaphore_props(physicalDevice, pExternalSemaphoreInfo, pExternalSemaphoreProperties);
+    } else {
+        *pExternalSemaphoreProperties = VkExternalSemaphoreProperties{};
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceExternalFencePropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalFenceInfo* pExternalFenceInfo,
+    VkExternalFenceProperties* pExternalFenceProperties) {
+    if (!pExternalFenceProperties) {
+        return;
+    }
+
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        *pExternalFenceProperties = VkExternalFenceProperties{};
+        return;
+    }
+
+    auto external_fence_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalFencePropertiesKHR>(
+        dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalFencePropertiesKHR"));
+    if (!external_fence_props) {
+        external_fence_props = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalFencePropertiesKHR>(
+            dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceExternalFenceProperties"));
+    }
+    if (external_fence_props) {
+        external_fence_props(physicalDevice, pExternalFenceInfo, pExternalFenceProperties);
+    } else {
+        *pExternalFenceProperties = VkExternalFenceProperties{};
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_EnumeratePhysicalDeviceGroupsKHR(
+    VkInstance instance,
+    uint32_t* pPhysicalDeviceGroupCount,
+    VkPhysicalDeviceGroupProperties* pPhysicalDeviceGroupProperties) {
+    InstanceDispatch dispatch{};
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_instance_dispatch.find(instance_key(instance));
+        if (it == g_instance_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkEnumeratePhysicalDeviceGroupsKHR early return: missing instance dispatch for instance=%p.",
+                reinterpret_cast<void*>(instance));
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dispatch = it->second;
+    }
+
+    if (dispatch.get_instance_proc_addr) {
+        auto enumerate_groups = reinterpret_cast<PFN_vkEnumeratePhysicalDeviceGroupsKHR>(
+            dispatch.get_instance_proc_addr(instance, "vkEnumeratePhysicalDeviceGroupsKHR"));
+        if (!enumerate_groups) {
+            enumerate_groups = reinterpret_cast<PFN_vkEnumeratePhysicalDeviceGroupsKHR>(
+                dispatch.get_instance_proc_addr(instance, "vkEnumeratePhysicalDeviceGroups"));
+        }
+        if (enumerate_groups) {
+            return enumerate_groups(instance, pPhysicalDeviceGroupCount, pPhysicalDeviceGroupProperties);
+        }
+    }
+
+    if (!pPhysicalDeviceGroupCount) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    uint32_t physical_count = 0;
+    VkResult result = layer_EnumeratePhysicalDevices(instance, &physical_count, nullptr);
+    if (result != VK_SUCCESS) {
+        return result;
+    }
+
+    if (!pPhysicalDeviceGroupProperties) {
+        *pPhysicalDeviceGroupCount = physical_count;
+        return VK_SUCCESS;
+    }
+
+    const uint32_t capacity = *pPhysicalDeviceGroupCount;
+    std::vector<VkPhysicalDevice> physical_devices(physical_count);
+    result = layer_EnumeratePhysicalDevices(instance, &physical_count, physical_devices.data());
+    if (result != VK_SUCCESS) {
+        return result;
+    }
+
+    const uint32_t write_count = std::min<uint32_t>(capacity, physical_count);
+    for (uint32_t i = 0; i < write_count; ++i) {
+        VkPhysicalDeviceGroupProperties& group = pPhysicalDeviceGroupProperties[i];
+        group.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES;
+        group.physicalDeviceCount = 1;
+        group.physicalDevices[0] = physical_devices[i];
+        for (uint32_t j = 1; j < VK_MAX_DEVICE_GROUP_SIZE; ++j) {
+            group.physicalDevices[j] = VK_NULL_HANDLE;
+        }
+        group.subsetAllocation = VK_FALSE;
+    }
+    *pPhysicalDeviceGroupCount = write_count;
+    return write_count < physical_count ? VK_INCOMPLETE : VK_SUCCESS;
 }
 
 VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceFormatProperties(
@@ -3786,28 +4254,11 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     VkDevice* pDevice) {
     InstanceDispatch instance_dispatch{};
     VkInstance instance = VK_NULL_HANDLE;
-    {
-        std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it_map = g_physical_to_instance.find(dispatch_key(physicalDevice));
-        if (it_map == g_physical_to_instance.end()) {
-            EXYNOS_LOGW(
-                "vkCreateDevice early return: missing physical-to-instance mapping for physical=%p.",
-                reinterpret_cast<void*>(physicalDevice));
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        auto it_inst = g_instance_dispatch.find(it_map->second);
-        if (it_inst == g_instance_dispatch.end()) {
-            EXYNOS_LOGW(
-                "vkCreateDevice early return: missing instance dispatch for physical=%p instanceKey=%p.",
-                reinterpret_cast<void*>(physicalDevice),
-                it_map->second);
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        auto it_inst_handle = g_physical_to_instance_handle.find(dispatch_key(physicalDevice));
-        if (it_inst_handle != g_physical_to_instance_handle.end()) {
-            instance = it_inst_handle->second;
-        }
-        instance_dispatch = it_inst->second;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &instance_dispatch, &instance)) {
+        EXYNOS_LOGW(
+            "vkCreateDevice early return: missing physical-to-instance mapping for physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     if (!instance_dispatch.create_device) {
@@ -3876,7 +4327,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     InstanceRuntime app_runtime{};
     if (instance != VK_NULL_HANDLE) {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it_runtime = g_instance_runtime.find(dispatch_key(instance));
+        auto it_runtime = g_instance_runtime.find(instance_key(instance));
         if (it_runtime != g_instance_runtime.end()) {
             app_runtime = it_runtime->second;
         }
@@ -4267,10 +4718,18 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
 
     {
         std::lock_guard<std::shared_mutex> guard(g_lock);
-        g_device_dispatch[dispatch_key(*pDevice)] = device_dispatch;
-        g_device_runtime[dispatch_key(*pDevice)] = runtime;
-        g_device_to_instance_handle[dispatch_key(*pDevice)] = instance;
-        g_device_to_physical_handle[dispatch_key(*pDevice)] = physicalDevice;
+        void* dev_raw_key = device_key(*pDevice);
+        void* dev_dispatch_key = dispatch_key(*pDevice);
+        g_device_dispatch[dev_raw_key] = device_dispatch;
+        g_device_runtime[dev_raw_key] = runtime;
+        g_device_to_instance_handle[dev_raw_key] = instance;
+        g_device_to_physical_handle[dev_raw_key] = physicalDevice;
+        if (dev_dispatch_key != dev_raw_key) {
+            g_device_dispatch[dev_dispatch_key] = device_dispatch;
+            g_device_runtime[dev_dispatch_key] = runtime;
+            g_device_to_instance_handle[dev_dispatch_key] = instance;
+            g_device_to_physical_handle[dev_dispatch_key] = physicalDevice;
+        }
     }
     prewarm_compute_runtime_if_needed(*pDevice, device_dispatch, runtime.is_xclipse);
     (void)next_gipa;
@@ -4312,32 +4771,46 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyDevice(
     std::vector<TrackedDescriptorSet> descriptor_sets_to_release;
     {
         std::lock_guard<std::shared_mutex> guard(g_lock);
-        void* device_key = dispatch_key(device);
-        auto it = g_device_dispatch.find(device_key);
+        void* dev_raw_key = device_key(device);
+        void* dev_dispatch_key = dispatch_key(device);
+        void* device_key_for_cleanup = dev_dispatch_key;
+        auto it = g_device_dispatch.find(device_key_for_cleanup);
+        if (it == g_device_dispatch.end()) {
+            device_key_for_cleanup = dev_raw_key;
+            it = g_device_dispatch.find(device_key_for_cleanup);
+        }
         if (it == g_device_dispatch.end()) {
             return;
         }
         dispatch = it->second;
-        g_device_dispatch.erase(it);
-        g_device_runtime.erase(device_key);
-        g_device_to_instance_handle.erase(device_key);
-        g_device_to_physical_handle.erase(device_key);
+        g_device_dispatch.erase(dev_dispatch_key);
+        g_device_runtime.erase(dev_dispatch_key);
+        g_device_to_instance_handle.erase(dev_dispatch_key);
+        g_device_to_physical_handle.erase(dev_dispatch_key);
+        if (dev_raw_key != dev_dispatch_key) {
+            g_device_dispatch.erase(dev_raw_key);
+            g_device_runtime.erase(dev_raw_key);
+            g_device_to_instance_handle.erase(dev_raw_key);
+            g_device_to_physical_handle.erase(dev_raw_key);
+        }
         for (auto buffer_it = g_buffer_bindings.begin(); buffer_it != g_buffer_bindings.end();) {
-            if (dispatch_key(buffer_it->second.device) == device_key) {
+            if (dispatch_key(buffer_it->second.device) == dev_dispatch_key ||
+                device_key(buffer_it->second.device) == dev_raw_key) {
                 buffer_it = g_buffer_bindings.erase(buffer_it);
             } else {
                 ++buffer_it;
             }
         }
         for (auto memory_it = g_memory_maps.begin(); memory_it != g_memory_maps.end();) {
-            if (dispatch_key(memory_it->second.device) == device_key) {
+            if (dispatch_key(memory_it->second.device) == dev_dispatch_key ||
+                device_key(memory_it->second.device) == dev_raw_key) {
                 memory_it = g_memory_maps.erase(memory_it);
             } else {
                 ++memory_it;
             }
         }
         for (auto image_it = g_image_to_device.begin(); image_it != g_image_to_device.end();) {
-            if (image_it->second == device_key) {
+            if (image_it->second == dev_dispatch_key || image_it->second == dev_raw_key) {
                 g_virtual_images.erase(image_it->first);
                 g_tracked_images.erase(image_it->first);
                 g_decode_image_state.erase(image_it->first);
@@ -4348,25 +4821,36 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyDevice(
         }
         for (auto view_it = g_storage_views.begin(); view_it != g_storage_views.end();) {
             auto image_owner_it = g_image_to_device.find(view_it->first.image);
-            if (image_owner_it == g_image_to_device.end() || image_owner_it->second == device_key) {
+            if (image_owner_it == g_image_to_device.end() ||
+                image_owner_it->second == dev_dispatch_key ||
+                image_owner_it->second == dev_raw_key) {
                 storage_views_to_destroy.push_back(view_it->second);
                 view_it = g_storage_views.erase(view_it);
             } else {
                 ++view_it;
             }
         }
-        auto compute_it = g_compute_runtime.find(device_key);
+        auto compute_it = g_compute_runtime.find(dev_dispatch_key);
+        if (compute_it == g_compute_runtime.end() && dev_raw_key != dev_dispatch_key) {
+            compute_it = g_compute_runtime.find(dev_raw_key);
+        }
         if (compute_it != g_compute_runtime.end()) {
             compute_runtime = compute_it->second;
             g_compute_runtime.erase(compute_it);
         }
-        auto vma_it = g_vma_runtime.find(device_key);
+        auto vma_it = g_vma_runtime.find(dev_dispatch_key);
+        if (vma_it == g_vma_runtime.end() && dev_raw_key != dev_dispatch_key) {
+            vma_it = g_vma_runtime.find(dev_raw_key);
+        }
         if (vma_it != g_vma_runtime.end()) {
             vma_runtime = vma_it->second;
             g_vma_runtime.erase(vma_it);
         }
         std::vector<void*> command_buffer_keys_to_release;
-        collect_command_buffers_for_device(device_key, &command_buffer_keys_to_release);
+        collect_command_buffers_for_device(dev_dispatch_key, &command_buffer_keys_to_release);
+        if (dev_raw_key != dev_dispatch_key) {
+            collect_command_buffers_for_device(dev_raw_key, &command_buffer_keys_to_release);
+        }
         for (void* command_buffer_key : command_buffer_keys_to_release) {
             take_command_buffer_staging_allocations(command_buffer_key, &staging_allocations_to_release);
             take_command_buffer_descriptor_sets(command_buffer_key, &descriptor_sets_to_release);
@@ -5781,6 +6265,16 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanc
     return enumerate_layer_props(pPropertyCount, pProperties);
 }
 
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(
+    uint32_t* pApiVersion) {
+    if (!pApiVersion) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    *pApiVersion = VK_API_VERSION_1_1;
+    return VK_SUCCESS;
+}
+
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceLayerProperties(
     VkPhysicalDevice,
     uint32_t* pPropertyCount,
@@ -5943,13 +6437,34 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetIns
     if (std::strcmp(pName, "vkGetInstanceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr);
     if (std::strcmp(pName, "vkGetDeviceProcAddr") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr);
     if (std::strcmp(pName, "vkEnumerateInstanceLayerProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceLayerProperties);
+    if (std::strcmp(pName, "vkEnumerateInstanceVersion") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceVersion);
     if (std::strcmp(pName, "vkEnumerateDeviceLayerProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateDeviceLayerProperties);
     if (std::strcmp(pName, "vkEnumerateInstanceExtensionProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceExtensionProperties);
     if (std::strcmp(pName, "vkEnumerateDeviceExtensionProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateDeviceExtensionProperties);
     if (std::strcmp(pName, "vkCreateInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateInstance);
     if (std::strcmp(pName, "vkDestroyInstance") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyInstance);
     if (std::strcmp(pName, "vkEnumeratePhysicalDevices") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_EnumeratePhysicalDevices);
+    if (std::strcmp(pName, "vkEnumeratePhysicalDeviceGroupsKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_EnumeratePhysicalDeviceGroupsKHR);
+    if (std::strcmp(pName, "vkEnumeratePhysicalDeviceGroups") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_EnumeratePhysicalDeviceGroupsKHR);
     if (std::strcmp(pName, "vkCreateDevice") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateDevice);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties2);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceQueueFamilyProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceQueueFamilyProperties);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceQueueFamilyProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceQueueFamilyProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceQueueFamilyProperties2KHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceQueueFamilyProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceMemoryProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceMemoryProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceMemoryProperties2KHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSparseImageFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSparseImageFormatProperties);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSparseImageFormatProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSparseImageFormatProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSparseImageFormatProperties2KHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSparseImageFormatProperties2KHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalBufferProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalBufferPropertiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalBufferPropertiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalBufferPropertiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalSemaphoreProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalSemaphorePropertiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalSemaphorePropertiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalSemaphorePropertiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalFenceProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalFencePropertiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceExternalFencePropertiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalFencePropertiesKHR);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFeatures") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFeatures2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures2);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFormatProperties);
@@ -5969,7 +6484,7 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetIns
     InstanceDispatch dispatch{};
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_instance_dispatch.find(dispatch_key(instance));
+        auto it = g_instance_dispatch.find(instance_key(instance));
         if (it == g_instance_dispatch.end()) {
             return nullptr;
         }
@@ -6000,6 +6515,161 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysica
     uint32_t* pPhysicalDeviceCount,
     VkPhysicalDevice* pPhysicalDevices) {
     return layer_EnumeratePhysicalDevices(instance, pPhysicalDeviceCount, pPhysicalDevices);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDeviceGroupsKHR(
+    VkInstance instance,
+    uint32_t* pPhysicalDeviceGroupCount,
+    VkPhysicalDeviceGroupProperties* pPhysicalDeviceGroupProperties) {
+    return layer_EnumeratePhysicalDeviceGroupsKHR(
+        instance, pPhysicalDeviceGroupCount, pPhysicalDeviceGroupProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumeratePhysicalDeviceGroups(
+    VkInstance instance,
+    uint32_t* pPhysicalDeviceGroupCount,
+    VkPhysicalDeviceGroupProperties* pPhysicalDeviceGroupProperties) {
+    return layer_EnumeratePhysicalDeviceGroupsKHR(
+        instance, pPhysicalDeviceGroupCount, pPhysicalDeviceGroupProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties* pProperties) {
+    layer_GetPhysicalDeviceProperties(physicalDevice, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties2* pProperties) {
+    layer_GetPhysicalDeviceProperties2(physicalDevice, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties2* pProperties) {
+    layer_GetPhysicalDeviceProperties2KHR(physicalDevice, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties2(
+    VkPhysicalDevice physicalDevice,
+    uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties2* pQueueFamilyProperties) {
+    layer_GetPhysicalDeviceQueueFamilyProperties2KHR(
+        physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties2* pQueueFamilyProperties) {
+    layer_GetPhysicalDeviceQueueFamilyProperties2KHR(
+        physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(
+    VkPhysicalDevice physicalDevice,
+    uint32_t* pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties* pQueueFamilyProperties) {
+    layer_GetPhysicalDeviceQueueFamilyProperties(
+        physicalDevice, pQueueFamilyPropertyCount, pQueueFamilyProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceMemoryProperties2* pMemoryProperties) {
+    layer_GetPhysicalDeviceMemoryProperties2KHR(physicalDevice, pMemoryProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceMemoryProperties2* pMemoryProperties) {
+    layer_GetPhysicalDeviceMemoryProperties2KHR(physicalDevice, pMemoryProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceMemoryProperties* pMemoryProperties) {
+    layer_GetPhysicalDeviceMemoryProperties(physicalDevice, pMemoryProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties2(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceSparseImageFormatInfo2* pFormatInfo,
+    uint32_t* pPropertyCount,
+    VkSparseImageFormatProperties2* pProperties) {
+    layer_GetPhysicalDeviceSparseImageFormatProperties2KHR(
+        physicalDevice, pFormatInfo, pPropertyCount, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties2KHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceSparseImageFormatInfo2* pFormatInfo,
+    uint32_t* pPropertyCount,
+    VkSparseImageFormatProperties2* pProperties) {
+    layer_GetPhysicalDeviceSparseImageFormatProperties2KHR(
+        physicalDevice, pFormatInfo, pPropertyCount, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceSparseImageFormatProperties(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+    VkImageType type,
+    VkSampleCountFlagBits samples,
+    VkImageUsageFlags usage,
+    VkImageTiling tiling,
+    uint32_t* pPropertyCount,
+    VkSparseImageFormatProperties* pProperties) {
+    layer_GetPhysicalDeviceSparseImageFormatProperties(
+        physicalDevice, format, type, samples, usage, tiling, pPropertyCount, pProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalBufferProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalBufferInfo* pExternalBufferInfo,
+    VkExternalBufferProperties* pExternalBufferProperties) {
+    layer_GetPhysicalDeviceExternalBufferPropertiesKHR(
+        physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalBufferPropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalBufferInfo* pExternalBufferInfo,
+    VkExternalBufferProperties* pExternalBufferProperties) {
+    layer_GetPhysicalDeviceExternalBufferPropertiesKHR(
+        physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalSemaphoreProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalSemaphoreInfo* pExternalSemaphoreInfo,
+    VkExternalSemaphoreProperties* pExternalSemaphoreProperties) {
+    layer_GetPhysicalDeviceExternalSemaphorePropertiesKHR(
+        physicalDevice, pExternalSemaphoreInfo, pExternalSemaphoreProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalSemaphorePropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalSemaphoreInfo* pExternalSemaphoreInfo,
+    VkExternalSemaphoreProperties* pExternalSemaphoreProperties) {
+    layer_GetPhysicalDeviceExternalSemaphorePropertiesKHR(
+        physicalDevice, pExternalSemaphoreInfo, pExternalSemaphoreProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalFenceProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalFenceInfo* pExternalFenceInfo,
+    VkExternalFenceProperties* pExternalFenceProperties) {
+    layer_GetPhysicalDeviceExternalFencePropertiesKHR(
+        physicalDevice, pExternalFenceInfo, pExternalFenceProperties);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceExternalFencePropertiesKHR(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalFenceInfo* pExternalFenceInfo,
+    VkExternalFenceProperties* pExternalFenceProperties) {
+    layer_GetPhysicalDeviceExternalFencePropertiesKHR(
+        physicalDevice, pExternalFenceInfo, pExternalFenceProperties);
 }
 
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures(
@@ -6175,8 +6845,17 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
     DeviceDispatch dispatch{};
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        void* dev_raw_key = device_key(device);
+        void* dev_dispatch_key = dispatch_key(device);
+        auto it = g_device_dispatch.find(dev_raw_key);
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkGetDeviceProcAddr: missing device dispatch for device=%p name=%s.",
+                reinterpret_cast<void*>(device),
+                pName);
             return nullptr;
         }
         dispatch = it->second;
