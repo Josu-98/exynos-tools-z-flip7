@@ -33,6 +33,12 @@
         vkGetPhysicalDeviceFeatures;
         vkGetPhysicalDeviceFeatures2;
         vkGetPhysicalDeviceFeatures2KHR;
+        vkCreateAndroidSurfaceKHR;
+        vkDestroySurfaceKHR;
+        vkGetPhysicalDeviceSurfaceSupportKHR;
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
+        vkGetPhysicalDeviceSurfaceFormatsKHR;
+        vkGetPhysicalDeviceSurfacePresentModesKHR;
         vkGetPhysicalDeviceFormatProperties;
         vkGetPhysicalDeviceFormatProperties2;
         vkGetPhysicalDeviceFormatProperties2KHR;

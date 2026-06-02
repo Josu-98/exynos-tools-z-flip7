@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "exynostools_embedded_spirv.h"
@@ -81,6 +82,56 @@ inline bool should_block_native_virtual_image_transfer(const CopyImageRouteInfo&
            route.involves_virtual &&
            route.needs_special_path &&
            !route.can_copy_real_images;
+}
+
+inline bool should_log_missing_backend_device_proc(const char* name) {
+    if (!name) {
+        return false;
+    }
+    return std::strstr(name, "EXT") == nullptr &&
+           std::strstr(name, "NV") == nullptr &&
+           std::strstr(name, "AMD") == nullptr &&
+           std::strstr(name, "INTEL") == nullptr &&
+           std::strstr(name, "GOOGLE") == nullptr &&
+           std::strstr(name, "QCOM") == nullptr &&
+           std::strstr(name, "VALVE") == nullptr &&
+           std::strstr(name, "MVK") == nullptr;
+}
+
+inline void log_missing_backend_device_proc_once(VkDevice device, const char* name) {
+    if (!should_log_missing_backend_device_proc(name)) {
+        return;
+    }
+
+    static std::mutex missing_proc_mutex;
+    static std::unordered_set<std::string> missing_proc_names;
+    std::lock_guard<std::mutex> guard(missing_proc_mutex);
+    if (!missing_proc_names.insert(name).second) {
+        return;
+    }
+
+    EXYNOS_LOGW(
+        "vkGetDeviceProcAddr: backend returned null for device=%p name=%s.",
+        reinterpret_cast<void*>(device),
+        name);
+}
+
+inline void log_instance_gipa_device_proc_fallback_once(VkDevice device, const char* name) {
+    if (!should_log_missing_backend_device_proc(name)) {
+        return;
+    }
+
+    static std::mutex fallback_proc_mutex;
+    static std::unordered_set<std::string> fallback_proc_names;
+    std::lock_guard<std::mutex> guard(fallback_proc_mutex);
+    if (!fallback_proc_names.insert(name).second) {
+        return;
+    }
+
+    EXYNOS_LOGI(
+        "vkGetDeviceProcAddr: resolved device proc through instance GIPA fallback device=%p name=%s.",
+        reinterpret_cast<void*>(device),
+        name);
 }
 
 inline void note_blit_image_route(const char* api_name, const CopyImageRouteInfo& route) {
@@ -534,6 +585,83 @@ void* physical_key(VkPhysicalDevice physical_device) {
 
 void* device_key(VkDevice device) {
     return reinterpret_cast<void*>(device);
+}
+
+bool get_device_dispatch_snapshot(VkDevice device, DeviceDispatch* out_dispatch) {
+    if (device == VK_NULL_HANDLE || !out_dispatch) {
+        return false;
+    }
+
+    std::shared_lock<std::shared_mutex> guard(g_lock);
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
+    auto it = g_device_dispatch.find(dev_raw_key);
+    if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+        it = g_device_dispatch.find(dev_dispatch_key);
+    }
+    if (it == g_device_dispatch.end()) {
+        return false;
+    }
+    *out_dispatch = it->second;
+    return true;
+}
+
+PFN_vkVoidFunction try_instance_gipa_device_proc_fallback(VkDevice device, const char* name) {
+    if (device == VK_NULL_HANDLE || !name) {
+        return nullptr;
+    }
+
+    VkInstance instance = VK_NULL_HANDLE;
+    PFN_vkGetInstanceProcAddr gipa = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        void* dev_raw_key = device_key(device);
+        void* dev_dispatch_key = dispatch_key(device);
+        auto it_instance = g_device_to_instance_handle.find(dev_raw_key);
+        if (it_instance == g_device_to_instance_handle.end() && dev_dispatch_key != dev_raw_key) {
+            it_instance = g_device_to_instance_handle.find(dev_dispatch_key);
+        }
+        if (it_instance == g_device_to_instance_handle.end()) {
+            return nullptr;
+        }
+        instance = it_instance->second;
+
+        auto it_dispatch = g_instance_dispatch.find(instance_key(instance));
+        if (it_dispatch == g_instance_dispatch.end()) {
+            return nullptr;
+        }
+        gipa = it_dispatch->second.get_instance_proc_addr;
+    }
+
+    if (!gipa || instance == VK_NULL_HANDLE) {
+        return nullptr;
+    }
+
+    PFN_vkVoidFunction proc = gipa(instance, name);
+    if (proc) {
+        log_instance_gipa_device_proc_fallback_once(device, name);
+    }
+    return proc;
+}
+
+PFN_vkVoidFunction get_backend_device_proc_for_wrapper(VkDevice device, const char* name) {
+    DeviceDispatch dispatch{};
+    if (!get_device_dispatch_snapshot(device, &dispatch) || !dispatch.get_device_proc_addr) {
+        EXYNOS_LOGW(
+            "%s wrapper: missing device dispatch for device=%p.",
+            name ? name : "(null)",
+            reinterpret_cast<void*>(device));
+        return nullptr;
+    }
+
+    PFN_vkVoidFunction proc = dispatch.get_device_proc_addr(device, name);
+    if (!proc) {
+        proc = try_instance_gipa_device_proc_fallback(device, name);
+    }
+    if (!proc) {
+        log_missing_backend_device_proc_once(device, name);
+    }
+    return proc;
 }
 
 std::string dirname_copy_local(const std::string& path) {
@@ -3107,6 +3235,216 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceQueueFamilyProperties(
     }
 }
 
+PFN_vkVoidFunction get_backend_instance_proc_for_physical(
+    VkPhysicalDevice physicalDevice,
+    const char* name,
+    VkInstance* out_instance = nullptr) {
+    InstanceDispatch dispatch{};
+    VkInstance instance = VK_NULL_HANDLE;
+    if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
+        !dispatch.get_instance_proc_addr) {
+        EXYNOS_LOGW(
+            "%s wrapper: missing instance dispatch for physical=%p.",
+            name ? name : "(null)",
+            reinterpret_cast<void*>(physicalDevice));
+        return nullptr;
+    }
+    if (out_instance) {
+        *out_instance = instance;
+    }
+    return dispatch.get_instance_proc_addr(instance, name);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceSupportKHR(
+    VkPhysicalDevice physicalDevice,
+    uint32_t queueFamilyIndex,
+    VkSurfaceKHR surface,
+    VkBool32* pSupported) {
+    auto backend = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>(
+        get_backend_instance_proc_for_physical(physicalDevice, "vkGetPhysicalDeviceSurfaceSupportKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceSurfaceSupportKHR wrapper: backend proc missing physical=%p surface=%p queue=%u.",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(surface),
+            queueFamilyIndex);
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(physicalDevice, queueFamilyIndex, surface, pSupported);
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceSurfaceSupportKHR wrapper: result=%d physical=%p surface=%p queue=%u supported=%u.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(physicalDevice),
+        reinterpret_cast<void*>(surface),
+        queueFamilyIndex,
+        pSupported ? static_cast<unsigned>(*pSupported) : 0);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceCapabilitiesKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    VkSurfaceCapabilitiesKHR* pSurfaceCapabilities) {
+    auto backend = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
+        get_backend_instance_proc_for_physical(physicalDevice, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR wrapper: backend proc missing physical=%p surface=%p.",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(surface));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(physicalDevice, surface, pSurfaceCapabilities);
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR wrapper: result=%d physical=%p surface=%p minImages=%u maxImages=%u currentExtent=%ux%u.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(physicalDevice),
+        reinterpret_cast<void*>(surface),
+        pSurfaceCapabilities ? pSurfaceCapabilities->minImageCount : 0,
+        pSurfaceCapabilities ? pSurfaceCapabilities->maxImageCount : 0,
+        pSurfaceCapabilities ? pSurfaceCapabilities->currentExtent.width : 0,
+        pSurfaceCapabilities ? pSurfaceCapabilities->currentExtent.height : 0);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceFormatsKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    uint32_t* pSurfaceFormatCount,
+    VkSurfaceFormatKHR* pSurfaceFormats) {
+    auto backend = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
+        get_backend_instance_proc_for_physical(physicalDevice, "vkGetPhysicalDeviceSurfaceFormatsKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceSurfaceFormatsKHR wrapper: backend proc missing physical=%p surface=%p.",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(surface));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    const uint32_t before_count = pSurfaceFormatCount ? *pSurfaceFormatCount : 0;
+    VkResult result = backend(physicalDevice, surface, pSurfaceFormatCount, pSurfaceFormats);
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceSurfaceFormatsKHR wrapper: result=%d physical=%p surface=%p count_in=%u count_out=%u formats=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(physicalDevice),
+        reinterpret_cast<void*>(surface),
+        before_count,
+        pSurfaceFormatCount ? *pSurfaceFormatCount : 0,
+        reinterpret_cast<void*>(pSurfaceFormats));
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfacePresentModesKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    uint32_t* pPresentModeCount,
+    VkPresentModeKHR* pPresentModes) {
+    auto backend = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
+        get_backend_instance_proc_for_physical(physicalDevice, "vkGetPhysicalDeviceSurfacePresentModesKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceSurfacePresentModesKHR wrapper: backend proc missing physical=%p surface=%p.",
+            reinterpret_cast<void*>(physicalDevice),
+            reinterpret_cast<void*>(surface));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    const uint32_t before_count = pPresentModeCount ? *pPresentModeCount : 0;
+    VkResult result = backend(physicalDevice, surface, pPresentModeCount, pPresentModes);
+    EXYNOS_LOGI(
+        "vkGetPhysicalDeviceSurfacePresentModesKHR wrapper: result=%d physical=%p surface=%p count_in=%u count_out=%u modes=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(physicalDevice),
+        reinterpret_cast<void*>(surface),
+        before_count,
+        pPresentModeCount ? *pPresentModeCount : 0,
+        reinterpret_cast<void*>(pPresentModes));
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_DestroySurfaceKHR(
+    VkInstance instance,
+    VkSurfaceKHR surface,
+    const VkAllocationCallbacks* pAllocator) {
+    InstanceDispatch dispatch{};
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_instance_dispatch.find(instance_key(instance));
+        if (it == g_instance_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkDestroySurfaceKHR wrapper: missing instance dispatch instance=%p surface=%p.",
+                reinterpret_cast<void*>(instance),
+                reinterpret_cast<void*>(surface));
+            return;
+        }
+        dispatch = it->second;
+    }
+    if (!dispatch.get_instance_proc_addr) {
+        EXYNOS_LOGW(
+            "vkDestroySurfaceKHR wrapper: missing backend GIPA instance=%p surface=%p.",
+            reinterpret_cast<void*>(instance),
+            reinterpret_cast<void*>(surface));
+        return;
+    }
+    auto backend = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+        dispatch.get_instance_proc_addr(instance, "vkDestroySurfaceKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkDestroySurfaceKHR wrapper: backend proc missing instance=%p surface=%p.",
+            reinterpret_cast<void*>(instance),
+            reinterpret_cast<void*>(surface));
+        return;
+    }
+    EXYNOS_LOGI(
+        "vkDestroySurfaceKHR wrapper: instance=%p surface=%p.",
+        reinterpret_cast<void*>(instance),
+        reinterpret_cast<void*>(surface));
+    backend(instance, surface, pAllocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateAndroidSurfaceKHR(
+    VkInstance instance,
+    const VkAndroidSurfaceCreateInfoKHR* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkSurfaceKHR* pSurface) {
+    InstanceDispatch dispatch{};
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_instance_dispatch.find(instance_key(instance));
+        if (it == g_instance_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateAndroidSurfaceKHR wrapper: missing instance dispatch instance=%p window=%p.",
+                reinterpret_cast<void*>(instance),
+                pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->window) : nullptr);
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dispatch = it->second;
+    }
+    if (!dispatch.get_instance_proc_addr) {
+        EXYNOS_LOGW(
+            "vkCreateAndroidSurfaceKHR wrapper: missing backend GIPA instance=%p window=%p.",
+            reinterpret_cast<void*>(instance),
+            pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->window) : nullptr);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    auto backend = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        dispatch.get_instance_proc_addr(instance, "vkCreateAndroidSurfaceKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkCreateAndroidSurfaceKHR wrapper: backend proc missing instance=%p window=%p.",
+            reinterpret_cast<void*>(instance),
+            pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->window) : nullptr);
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(instance, pCreateInfo, pAllocator, pSurface);
+    EXYNOS_LOGI(
+        "vkCreateAndroidSurfaceKHR wrapper: result=%d instance=%p window=%p surface=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(instance),
+        pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->window) : nullptr,
+        pSurface ? reinterpret_cast<void*>(*pSurface) : nullptr);
+    return result;
+}
+
 VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2KHR(
     VkPhysicalDevice physicalDevice,
     VkPhysicalDeviceMemoryProperties2* pMemoryProperties) {
@@ -4443,6 +4781,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     if (result != VK_SUCCESS || !pDevice || *pDevice == VK_NULL_HANDLE) {
         return result;
     }
+    EXYNOS_LOGI(
+        "Backend vkCreateDevice succeeded in %s mode: device=%p extensions=%u layers=%u pNext=%p.",
+        standalone_driver_mode ? "standalone-driver" : "vulkan-layer",
+        reinterpret_cast<void*>(*pDevice),
+        create_info_for_driver ? create_info_for_driver->enabledExtensionCount : 0,
+        create_info_for_driver ? create_info_for_driver->enabledLayerCount : 0,
+        create_info_for_driver ? create_info_for_driver->pNext : nullptr);
 
     DeviceDispatch device_dispatch{};
     device_dispatch.get_device_proc_addr = next_gdpa;
@@ -6467,6 +6812,12 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetIns
     if (std::strcmp(pName, "vkGetPhysicalDeviceExternalFencePropertiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceExternalFencePropertiesKHR);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFeatures") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFeatures2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures2);
+    if (std::strcmp(pName, "vkDestroySurfaceKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroySurfaceKHR);
+    if (std::strcmp(pName, "vkCreateAndroidSurfaceKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateAndroidSurfaceKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceSupportKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceSupportKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceCapabilitiesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceFormatsKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormatsKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfacePresentModesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfacePresentModesKHR);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFormatProperties);
     if (std::strcmp(pName, "vkGetPhysicalDeviceImageFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceImageFormatProperties);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFormatProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFormatProperties2);
@@ -6690,6 +7041,54 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFea
     layer_GetPhysicalDeviceFeatures2KHR(physicalDevice, pFeatures);
 }
 
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroySurfaceKHR(
+    VkInstance instance,
+    VkSurfaceKHR surface,
+    const VkAllocationCallbacks* pAllocator) {
+    layer_DestroySurfaceKHR(instance, surface, pAllocator);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateAndroidSurfaceKHR(
+    VkInstance instance,
+    const VkAndroidSurfaceCreateInfoKHR* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkSurfaceKHR* pSurface) {
+    return layer_CreateAndroidSurfaceKHR(instance, pCreateInfo, pAllocator, pSurface);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceSupportKHR(
+    VkPhysicalDevice physicalDevice,
+    uint32_t queueFamilyIndex,
+    VkSurfaceKHR surface,
+    VkBool32* pSupported) {
+    return layer_GetPhysicalDeviceSurfaceSupportKHR(physicalDevice, queueFamilyIndex, surface, pSupported);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    VkSurfaceCapabilitiesKHR* pSurfaceCapabilities) {
+    return layer_GetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, pSurfaceCapabilities);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceFormatsKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    uint32_t* pSurfaceFormatCount,
+    VkSurfaceFormatKHR* pSurfaceFormats) {
+    return layer_GetPhysicalDeviceSurfaceFormatsKHR(
+        physicalDevice, surface, pSurfaceFormatCount, pSurfaceFormats);
+}
+
+extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfacePresentModesKHR(
+    VkPhysicalDevice physicalDevice,
+    VkSurfaceKHR surface,
+    uint32_t* pPresentModeCount,
+    VkPresentModeKHR* pPresentModes) {
+    return layer_GetPhysicalDeviceSurfacePresentModesKHR(
+        physicalDevice, surface, pPresentModeCount, pPresentModes);
+}
+
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties(
     VkPhysicalDevice physicalDevice,
     VkFormat format,
@@ -6753,6 +7152,169 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
     layer_DestroyDevice(device, pAllocator);
 }
 
+#ifdef VK_KHR_swapchain
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(
+    VkDevice device,
+    const VkSwapchainCreateInfoKHR* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkSwapchainKHR* pSwapchain) {
+    auto backend = reinterpret_cast<PFN_vkCreateSwapchainKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkCreateSwapchainKHR"));
+    if (!backend) {
+        EXYNOS_LOGW("vkCreateSwapchainKHR wrapper: backend proc missing device=%p.", reinterpret_cast<void*>(device));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    EXYNOS_LOGI(
+        "vkCreateSwapchainKHR wrapper: enter device=%p surface=%p minImages=%u format=%d extent=%ux%u presentMode=%d oldSwapchain=%p.",
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->surface) : nullptr,
+        pCreateInfo ? pCreateInfo->minImageCount : 0,
+        pCreateInfo ? static_cast<int>(pCreateInfo->imageFormat) : 0,
+        pCreateInfo ? pCreateInfo->imageExtent.width : 0,
+        pCreateInfo ? pCreateInfo->imageExtent.height : 0,
+        pCreateInfo ? static_cast<int>(pCreateInfo->presentMode) : 0,
+        pCreateInfo ? reinterpret_cast<void*>(pCreateInfo->oldSwapchain) : nullptr);
+    VkResult result = backend(device, pCreateInfo, pAllocator, pSwapchain);
+    EXYNOS_LOGI(
+        "vkCreateSwapchainKHR wrapper: result=%d swapchain=%p.",
+        static_cast<int>(result),
+        pSwapchain ? reinterpret_cast<void*>(*pSwapchain) : nullptr);
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_DestroySwapchainKHR(
+    VkDevice device,
+    VkSwapchainKHR swapchain,
+    const VkAllocationCallbacks* pAllocator) {
+    auto backend = reinterpret_cast<PFN_vkDestroySwapchainKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkDestroySwapchainKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkDestroySwapchainKHR wrapper: backend proc missing device=%p swapchain=%p.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(swapchain));
+        return;
+    }
+    EXYNOS_LOGI(
+        "vkDestroySwapchainKHR wrapper: device=%p swapchain=%p.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(swapchain));
+    backend(device, swapchain, pAllocator);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetSwapchainImagesKHR(
+    VkDevice device,
+    VkSwapchainKHR swapchain,
+    uint32_t* pSwapchainImageCount,
+    VkImage* pSwapchainImages) {
+    auto backend = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkGetSwapchainImagesKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetSwapchainImagesKHR wrapper: backend proc missing device=%p swapchain=%p.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(swapchain));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    const uint32_t before_count = pSwapchainImageCount ? *pSwapchainImageCount : 0;
+    VkResult result = backend(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+    EXYNOS_LOGI(
+        "vkGetSwapchainImagesKHR wrapper: result=%d swapchain=%p count_in=%u count_out=%u images=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(swapchain),
+        before_count,
+        pSwapchainImageCount ? *pSwapchainImageCount : 0,
+        reinterpret_cast<void*>(pSwapchainImages));
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_AcquireNextImageKHR(
+    VkDevice device,
+    VkSwapchainKHR swapchain,
+    uint64_t timeout,
+    VkSemaphore semaphore,
+    VkFence fence,
+    uint32_t* pImageIndex) {
+    auto backend = reinterpret_cast<PFN_vkAcquireNextImageKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkAcquireNextImageKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkAcquireNextImageKHR wrapper: backend proc missing device=%p swapchain=%p.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(swapchain));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    EXYNOS_LOGI(
+        "vkAcquireNextImageKHR wrapper: result=%d swapchain=%p timeout=%llu semaphore=%p fence=%p imageIndex=%u.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(swapchain),
+        static_cast<unsigned long long>(timeout),
+        reinterpret_cast<void*>(semaphore),
+        reinterpret_cast<void*>(fence),
+        pImageIndex ? *pImageIndex : 0);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_AcquireNextImage2KHR(
+    VkDevice device,
+    const VkAcquireNextImageInfoKHR* pAcquireInfo,
+    uint32_t* pImageIndex) {
+    auto backend = reinterpret_cast<PFN_vkAcquireNextImage2KHR>(
+        get_backend_device_proc_for_wrapper(device, "vkAcquireNextImage2KHR"));
+    if (!backend) {
+        EXYNOS_LOGW("vkAcquireNextImage2KHR wrapper: backend proc missing device=%p.", reinterpret_cast<void*>(device));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(device, pAcquireInfo, pImageIndex);
+    EXYNOS_LOGI(
+        "vkAcquireNextImage2KHR wrapper: result=%d swapchain=%p timeout=%llu imageIndex=%u.",
+        static_cast<int>(result),
+        pAcquireInfo ? reinterpret_cast<void*>(pAcquireInfo->swapchain) : nullptr,
+        pAcquireInfo ? static_cast<unsigned long long>(pAcquireInfo->timeout) : 0,
+        pImageIndex ? *pImageIndex : 0);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetDeviceGroupPresentCapabilitiesKHR(
+    VkDevice device,
+    VkDeviceGroupPresentCapabilitiesKHR* pDeviceGroupPresentCapabilities) {
+    auto backend = reinterpret_cast<PFN_vkGetDeviceGroupPresentCapabilitiesKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkGetDeviceGroupPresentCapabilitiesKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetDeviceGroupPresentCapabilitiesKHR wrapper: backend proc missing device=%p.",
+            reinterpret_cast<void*>(device));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(device, pDeviceGroupPresentCapabilities);
+    EXYNOS_LOGI("vkGetDeviceGroupPresentCapabilitiesKHR wrapper: result=%d.", static_cast<int>(result));
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetDeviceGroupSurfacePresentModesKHR(
+    VkDevice device,
+    VkSurfaceKHR surface,
+    VkDeviceGroupPresentModeFlagsKHR* pModes) {
+    auto backend = reinterpret_cast<PFN_vkGetDeviceGroupSurfacePresentModesKHR>(
+        get_backend_device_proc_for_wrapper(device, "vkGetDeviceGroupSurfacePresentModesKHR"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetDeviceGroupSurfacePresentModesKHR wrapper: backend proc missing device=%p surface=%p.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(surface));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+    VkResult result = backend(device, surface, pModes);
+    EXYNOS_LOGI(
+        "vkGetDeviceGroupSurfacePresentModesKHR wrapper: result=%d surface=%p modes=0x%x.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(surface),
+        pModes ? static_cast<unsigned>(*pModes) : 0);
+    return result;
+}
+#endif
+
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     VkDevice device,
     const char* pName) {
@@ -6772,7 +7334,12 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
             return true;
         }
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_runtime.find(dispatch_key(device));
+        void* dev_raw_key = device_key(device);
+        void* dev_dispatch_key = dispatch_key(device);
+        auto it = g_device_runtime.find(dev_raw_key);
+        if (it == g_device_runtime.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_runtime.find(dev_dispatch_key);
+        }
         if (it == g_device_runtime.end()) {
             return true;
         }
@@ -6837,6 +7404,29 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
         return reinterpret_cast<PFN_vkVoidFunction>(layer_CmdCopyBufferToImage2KHR);
     }
 #endif
+#ifdef VK_KHR_swapchain
+    if (std::strcmp(pName, "vkCreateSwapchainKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSwapchainKHR);
+    }
+    if (std::strcmp(pName, "vkDestroySwapchainKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroySwapchainKHR);
+    }
+    if (std::strcmp(pName, "vkGetSwapchainImagesKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_GetSwapchainImagesKHR);
+    }
+    if (std::strcmp(pName, "vkAcquireNextImageKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_AcquireNextImageKHR);
+    }
+    if (std::strcmp(pName, "vkAcquireNextImage2KHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_AcquireNextImage2KHR);
+    }
+    if (std::strcmp(pName, "vkGetDeviceGroupPresentCapabilitiesKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_GetDeviceGroupPresentCapabilitiesKHR);
+    }
+    if (std::strcmp(pName, "vkGetDeviceGroupSurfacePresentModesKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_GetDeviceGroupSurfacePresentModesKHR);
+    }
+#endif
 
     if (device == VK_NULL_HANDLE) {
         return nullptr;
@@ -6864,7 +7454,14 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
     if (!dispatch.get_device_proc_addr) {
         return nullptr;
     }
-    return dispatch.get_device_proc_addr(device, pName);
+    PFN_vkVoidFunction proc = dispatch.get_device_proc_addr(device, pName);
+    if (!proc) {
+        proc = try_instance_gipa_device_proc_fallback(device, pName);
+    }
+    if (!proc) {
+        log_missing_backend_device_proc_once(device, pName);
+    }
+    return proc;
 }
 
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(
