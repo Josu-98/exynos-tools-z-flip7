@@ -3456,6 +3456,9 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2KHR(
     VkInstance instance = VK_NULL_HANDLE;
     if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
         !dispatch.get_instance_proc_addr) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceMemoryProperties2: missing physical-device dispatch physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
         std::memset(&pMemoryProperties->memoryProperties, 0, sizeof(pMemoryProperties->memoryProperties));
         return;
     }
@@ -3468,7 +3471,15 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2KHR(
     }
     if (memory_props2) {
         memory_props2(physicalDevice, pMemoryProperties);
+        EXYNOS_LOGI(
+            "vkGetPhysicalDeviceMemoryProperties2: physical=%p heaps=%u types=%u.",
+            reinterpret_cast<void*>(physicalDevice),
+            pMemoryProperties->memoryProperties.memoryHeapCount,
+            pMemoryProperties->memoryProperties.memoryTypeCount);
     } else {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceMemoryProperties2: backend proc missing physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
         std::memset(&pMemoryProperties->memoryProperties, 0, sizeof(pMemoryProperties->memoryProperties));
     }
 }
@@ -3484,6 +3495,9 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties(
     VkInstance instance = VK_NULL_HANDLE;
     if (!get_instance_dispatch_for_physical(physicalDevice, &dispatch, &instance) ||
         !dispatch.get_instance_proc_addr) {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceMemoryProperties: missing physical-device dispatch physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
         std::memset(pMemoryProperties, 0, sizeof(*pMemoryProperties));
         return;
     }
@@ -3492,7 +3506,15 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties(
         dispatch.get_instance_proc_addr(instance, "vkGetPhysicalDeviceMemoryProperties"));
     if (memory_props) {
         memory_props(physicalDevice, pMemoryProperties);
+        EXYNOS_LOGI(
+            "vkGetPhysicalDeviceMemoryProperties: physical=%p heaps=%u types=%u.",
+            reinterpret_cast<void*>(physicalDevice),
+            pMemoryProperties->memoryHeapCount,
+            pMemoryProperties->memoryTypeCount);
     } else {
+        EXYNOS_LOGW(
+            "vkGetPhysicalDeviceMemoryProperties: backend proc missing physical=%p.",
+            reinterpret_cast<void*>(physicalDevice));
         std::memset(pMemoryProperties, 0, sizeof(*pMemoryProperties));
     }
 }
