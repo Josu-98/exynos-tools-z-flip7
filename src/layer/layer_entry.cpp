@@ -3511,6 +3511,20 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties(
             reinterpret_cast<void*>(physicalDevice),
             pMemoryProperties->memoryHeapCount,
             pMemoryProperties->memoryTypeCount);
+        for (uint32_t i = 0; i < pMemoryProperties->memoryHeapCount; ++i) {
+            EXYNOS_LOGI(
+                "VMA startup diagnostic: memory heap[%u] size=%llu flags=0x%x.",
+                i,
+                static_cast<unsigned long long>(pMemoryProperties->memoryHeaps[i].size),
+                static_cast<unsigned int>(pMemoryProperties->memoryHeaps[i].flags));
+        }
+        for (uint32_t i = 0; i < pMemoryProperties->memoryTypeCount; ++i) {
+            EXYNOS_LOGI(
+                "VMA startup diagnostic: memory type[%u] heap=%u flags=0x%x.",
+                i,
+                pMemoryProperties->memoryTypes[i].heapIndex,
+                static_cast<unsigned int>(pMemoryProperties->memoryTypes[i].propertyFlags));
+        }
     } else {
         EXYNOS_LOGW(
             "vkGetPhysicalDeviceMemoryProperties: backend proc missing physical=%p.",
@@ -4810,6 +4824,36 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         create_info_for_driver ? create_info_for_driver->enabledExtensionCount : 0,
         create_info_for_driver ? create_info_for_driver->enabledLayerCount : 0,
         create_info_for_driver ? create_info_for_driver->pNext : nullptr);
+
+    static constexpr const char* kVmaDeviceProcNames[] = {
+        "vkAllocateMemory",
+        "vkFreeMemory",
+        "vkMapMemory",
+        "vkUnmapMemory",
+        "vkFlushMappedMemoryRanges",
+        "vkInvalidateMappedMemoryRanges",
+        "vkBindBufferMemory",
+        "vkBindImageMemory",
+        "vkGetBufferMemoryRequirements",
+        "vkGetImageMemoryRequirements",
+        "vkCreateBuffer",
+        "vkDestroyBuffer",
+        "vkCreateImage",
+        "vkDestroyImage",
+        "vkCmdCopyBuffer",
+        "vkGetBufferMemoryRequirements2",
+        "vkGetImageMemoryRequirements2",
+        "vkBindBufferMemory2",
+        "vkBindImageMemory2",
+        "vkGetDeviceBufferMemoryRequirements",
+        "vkGetDeviceImageMemoryRequirements",
+    };
+    for (const char* proc_name : kVmaDeviceProcNames) {
+        EXYNOS_LOGI(
+            "VMA startup diagnostic: backend device proc name=%s proc=%p.",
+            proc_name,
+            reinterpret_cast<void*>(next_gdpa(*pDevice, proc_name)));
+    }
 
     DeviceDispatch device_dispatch{};
     device_dispatch.get_device_proc_addr = next_gdpa;
