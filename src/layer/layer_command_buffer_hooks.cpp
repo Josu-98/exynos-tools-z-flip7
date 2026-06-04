@@ -5,6 +5,7 @@
 #include "layer_command_buffer_ownership.h"
 #include "layer_command_buffer_resources.h"
 #include "layer_dispatch_key.h"
+#include "layer_logging.h"
 #include "layer_staging_allocations.h"
 #include "layer_telemetry.h"
 
@@ -119,7 +120,27 @@ bool try_get_command_buffer_dispatch(
 
     std::shared_lock<std::shared_mutex> guard(context.lock);
     auto it_dev = context.device_dispatch.find(device_key);
+    void* raw_device_key = nullptr;
+    void* current_device_dispatch_key = nullptr;
+    if (it_dev == context.device_dispatch.end() && *out_device != VK_NULL_HANDLE) {
+        raw_device_key = reinterpret_cast<void*>(*out_device);
+        it_dev = context.device_dispatch.find(raw_device_key);
+    }
+    if (it_dev == context.device_dispatch.end() && *out_device != VK_NULL_HANDLE) {
+        current_device_dispatch_key = dispatch_key(*out_device);
+        if (current_device_dispatch_key != raw_device_key) {
+            it_dev = context.device_dispatch.find(current_device_dispatch_key);
+        }
+    }
     if (it_dev == context.device_dispatch.end()) {
+        EXYNOS_LOGW(
+            "Command buffer dispatch missing for %s: ownershipDeviceKey=%p rawDeviceKey=%p currentDeviceDispatchKey=%p device=%p dispatchEntries=%zu.",
+            api_name,
+            device_key,
+            raw_device_key,
+            current_device_dispatch_key,
+            reinterpret_cast<void*>(*out_device),
+            context.device_dispatch.size());
         if (context.warn_missing_map) {
             context.warn_missing_map(api_name);
         }
