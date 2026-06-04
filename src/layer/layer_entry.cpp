@@ -5940,15 +5940,26 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSemaphore(
     const VkAllocationCallbacks* pAllocator,
     VkSemaphore* pSemaphore) {
     DeviceDispatch dispatch{};
-    {
-        std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
-        if (it == g_device_dispatch.end() || !it->second.create_semaphore) {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        dispatch = it->second;
+    if (!get_device_dispatch_snapshot(device, &dispatch)) {
+        EXYNOS_LOGW(
+            "vkCreateSemaphore startup diagnostic: missing device dispatch device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            device_key(device),
+            dispatch_key(device));
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
-    VkResult result = dispatch.create_semaphore(device, pCreateInfo, pAllocator, pSemaphore);
+    PFN_vkCreateSemaphore create_semaphore = dispatch.create_semaphore;
+    if (!create_semaphore) {
+        create_semaphore = reinterpret_cast<PFN_vkCreateSemaphore>(
+            get_backend_device_proc_for_wrapper(device, "vkCreateSemaphore"));
+    }
+    if (!create_semaphore) {
+        EXYNOS_LOGW(
+            "vkCreateSemaphore startup diagnostic: backend proc missing device=%p.",
+            reinterpret_cast<void*>(device));
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkResult result = create_semaphore(device, pCreateInfo, pAllocator, pSemaphore);
     EXYNOS_LOGI(
         "vkCreateSemaphore startup diagnostic: result=%d device=%p pNext=%p semaphore=%p.",
         static_cast<int>(result),
@@ -5964,15 +5975,26 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFence(
     const VkAllocationCallbacks* pAllocator,
     VkFence* pFence) {
     DeviceDispatch dispatch{};
-    {
-        std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
-        if (it == g_device_dispatch.end() || !it->second.create_fence) {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        dispatch = it->second;
+    if (!get_device_dispatch_snapshot(device, &dispatch)) {
+        EXYNOS_LOGW(
+            "vkCreateFence startup diagnostic: missing device dispatch device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            device_key(device),
+            dispatch_key(device));
+        return VK_ERROR_INITIALIZATION_FAILED;
     }
-    VkResult result = dispatch.create_fence(device, pCreateInfo, pAllocator, pFence);
+    PFN_vkCreateFence create_fence = dispatch.create_fence;
+    if (!create_fence) {
+        create_fence = reinterpret_cast<PFN_vkCreateFence>(
+            get_backend_device_proc_for_wrapper(device, "vkCreateFence"));
+    }
+    if (!create_fence) {
+        EXYNOS_LOGW(
+            "vkCreateFence startup diagnostic: backend proc missing device=%p.",
+            reinterpret_cast<void*>(device));
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkResult result = create_fence(device, pCreateInfo, pAllocator, pFence);
     EXYNOS_LOGI(
         "vkCreateFence startup diagnostic: result=%d device=%p flags=0x%x fence=%p.",
         static_cast<int>(result),
