@@ -5,6 +5,7 @@
 #include <unordered_map>
 
 #include "layer_dispatch_key.h"
+#include "layer_logging.h"
 
 namespace {
 
@@ -42,7 +43,15 @@ std::mutex& command_buffer_ownership_mutex() {
 
 void track_command_pool_device(VkCommandPool command_pool, VkDevice device) {
     std::lock_guard<std::mutex> guard(command_buffer_ownership_mutex());
-    command_pool_to_device()[dispatch_key(command_pool)] = dispatch_key(device);
+    void* command_pool_key = dispatch_key(command_pool);
+    void* device_key = dispatch_key(device);
+    command_pool_to_device()[command_pool_key] = device_key;
+    EXYNOS_LOGI(
+        "Command buffer ownership: pool tracked raw=%p key=%p deviceRaw=%p deviceKey=%p.",
+        reinterpret_cast<void*>(command_pool),
+        command_pool_key,
+        reinterpret_cast<void*>(device),
+        device_key);
 }
 
 void track_allocated_command_buffers(
@@ -60,10 +69,22 @@ void track_allocated_command_buffers(
     command_pool_to_device()[command_pool_key] = device_key;
     for (uint32_t i = 0; i < command_buffer_count; ++i) {
         void* command_buffer_key = dispatch_key(command_buffers[i]);
-        command_buffer_raw_to_key()[reinterpret_cast<void*>(command_buffers[i])] = command_buffer_key;
+        void* command_buffer_raw = reinterpret_cast<void*>(command_buffers[i]);
+        command_buffer_raw_to_key()[command_buffer_raw] = command_buffer_key;
         command_buffer_to_device()[command_buffer_key] = device_key;
         command_buffer_device_handle()[command_buffer_key] = device;
         command_buffer_to_pool()[command_buffer_key] = command_pool_key;
+        EXYNOS_LOGI(
+            "Command buffer ownership: allocation tracked index=%u raw=%p key=%p poolRaw=%p poolKey=%p deviceRaw=%p deviceKey=%p rawAliases=%zu trackedBuffers=%zu.",
+            i,
+            command_buffer_raw,
+            command_buffer_key,
+            reinterpret_cast<void*>(command_pool),
+            command_pool_key,
+            reinterpret_cast<void*>(device),
+            device_key,
+            command_buffer_raw_to_key().size(),
+            command_buffer_to_device().size());
     }
 }
 
@@ -170,15 +191,39 @@ bool get_command_buffer_device_mapping(
 
     std::lock_guard<std::mutex> guard(command_buffer_ownership_mutex());
     void* command_buffer_key = dispatch_key(command_buffer);
+    void* command_buffer_raw = reinterpret_cast<void*>(command_buffer);
+    void* original_command_buffer_key = command_buffer_key;
     auto device_it = command_buffer_to_device().find(command_buffer_key);
     if (device_it == command_buffer_to_device().end()) {
-        auto raw_it = command_buffer_raw_to_key().find(reinterpret_cast<void*>(command_buffer));
+        auto raw_it = command_buffer_raw_to_key().find(command_buffer_raw);
         if (raw_it != command_buffer_raw_to_key().end()) {
             command_buffer_key = raw_it->second;
             device_it = command_buffer_to_device().find(command_buffer_key);
+            EXYNOS_LOGI(
+                "Command buffer ownership: raw alias lookup raw=%p beginKey=%p aliasKey=%p aliasHasDevice=%d rawAliases=%zu trackedBuffers=%zu.",
+                command_buffer_raw,
+                original_command_buffer_key,
+                command_buffer_key,
+                device_it != command_buffer_to_device().end() ? 1 : 0,
+                command_buffer_raw_to_key().size(),
+                command_buffer_to_device().size());
+        } else {
+            EXYNOS_LOGW(
+                "Command buffer ownership: lookup miss raw=%p beginKey=%p rawAlias=absent rawAliases=%zu trackedBuffers=%zu.",
+                command_buffer_raw,
+                original_command_buffer_key,
+                command_buffer_raw_to_key().size(),
+                command_buffer_to_device().size());
         }
     }
     if (device_it == command_buffer_to_device().end()) {
+        EXYNOS_LOGW(
+            "Command buffer ownership: lookup has no device raw=%p beginKey=%p resolvedKey=%p rawAliases=%zu trackedBuffers=%zu.",
+            command_buffer_raw,
+            original_command_buffer_key,
+            command_buffer_key,
+            command_buffer_raw_to_key().size(),
+            command_buffer_to_device().size());
         return false;
     }
 
@@ -187,5 +232,12 @@ bool get_command_buffer_device_mapping(
     if (handle_it != command_buffer_device_handle().end()) {
         *out_device = handle_it->second;
     }
+    EXYNOS_LOGI(
+        "Command buffer ownership: lookup hit raw=%p beginKey=%p resolvedKey=%p deviceKey=%p deviceRaw=%p.",
+        command_buffer_raw,
+        original_command_buffer_key,
+        command_buffer_key,
+        *out_device_key,
+        reinterpret_cast<void*>(*out_device));
     return true;
 }
