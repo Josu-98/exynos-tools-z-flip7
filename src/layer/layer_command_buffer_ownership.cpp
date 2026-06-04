@@ -1,5 +1,6 @@
 #include "layer_command_buffer_ownership.h"
 
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -18,6 +19,11 @@ std::unordered_map<void*, VkDevice>& command_buffer_device_handle() {
 }
 
 std::unordered_map<void*, void*>& command_buffer_to_pool() {
+    static std::unordered_map<void*, void*> map;
+    return map;
+}
+
+std::unordered_map<void*, void*>& command_buffer_raw_to_key() {
     static std::unordered_map<void*, void*> map;
     return map;
 }
@@ -54,6 +60,7 @@ void track_allocated_command_buffers(
     command_pool_to_device()[command_pool_key] = device_key;
     for (uint32_t i = 0; i < command_buffer_count; ++i) {
         void* command_buffer_key = dispatch_key(command_buffers[i]);
+        command_buffer_raw_to_key()[reinterpret_cast<void*>(command_buffers[i])] = command_buffer_key;
         command_buffer_to_device()[command_buffer_key] = device_key;
         command_buffer_device_handle()[command_buffer_key] = device;
         command_buffer_to_pool()[command_buffer_key] = command_pool_key;
@@ -73,6 +80,12 @@ void collect_command_buffers_for_device(
             out_command_buffer_keys->push_back(it->first);
             command_buffer_to_pool().erase(it->first);
             command_buffer_device_handle().erase(it->first);
+            for (auto raw_it = command_buffer_raw_to_key().begin();
+                 raw_it != command_buffer_raw_to_key().end();) {
+                raw_it = raw_it->second == it->first
+                    ? command_buffer_raw_to_key().erase(raw_it)
+                    : std::next(raw_it);
+            }
             it = command_buffer_to_device().erase(it);
         } else {
             ++it;
@@ -101,6 +114,12 @@ void collect_command_buffers_for_pool(
             out_command_buffer_keys->push_back(it->first);
             command_buffer_to_device().erase(it->first);
             command_buffer_device_handle().erase(it->first);
+            for (auto raw_it = command_buffer_raw_to_key().begin();
+                 raw_it != command_buffer_raw_to_key().end();) {
+                raw_it = raw_it->second == it->first
+                    ? command_buffer_raw_to_key().erase(raw_it)
+                    : std::next(raw_it);
+            }
             it = command_buffer_to_pool().erase(it);
         } else {
             ++it;
@@ -130,6 +149,9 @@ void erase_command_pool_tracking(void* command_pool_key) {
 
 void erase_command_buffer_tracking(void* command_buffer_key) {
     std::lock_guard<std::mutex> guard(command_buffer_ownership_mutex());
+    for (auto it = command_buffer_raw_to_key().begin(); it != command_buffer_raw_to_key().end();) {
+        it = it->second == command_buffer_key ? command_buffer_raw_to_key().erase(it) : std::next(it);
+    }
     command_buffer_to_device().erase(command_buffer_key);
     command_buffer_device_handle().erase(command_buffer_key);
     command_buffer_to_pool().erase(command_buffer_key);
@@ -149,6 +171,13 @@ bool get_command_buffer_device_mapping(
     std::lock_guard<std::mutex> guard(command_buffer_ownership_mutex());
     void* command_buffer_key = dispatch_key(command_buffer);
     auto device_it = command_buffer_to_device().find(command_buffer_key);
+    if (device_it == command_buffer_to_device().end()) {
+        auto raw_it = command_buffer_raw_to_key().find(reinterpret_cast<void*>(command_buffer));
+        if (raw_it != command_buffer_raw_to_key().end()) {
+            command_buffer_key = raw_it->second;
+            device_it = command_buffer_to_device().find(command_buffer_key);
+        }
+    }
     if (device_it == command_buffer_to_device().end()) {
         return false;
     }
