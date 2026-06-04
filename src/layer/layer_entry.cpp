@@ -7585,8 +7585,24 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
     if (std::strcmp(pName, "vkCreateRenderPass") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateRenderPass);
     if (std::strcmp(pName, "vkCreateFramebuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateFramebuffer);
     if (std::strcmp(pName, "vkCreateSampler") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSampler);
-    if (std::strcmp(pName, "vkCreateSemaphore") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSemaphore);
-    if (std::strcmp(pName, "vkCreateFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateFence);
+    if (std::strcmp(pName, "vkCreateSemaphore") == 0) {
+        PFN_vkVoidFunction wrapper = reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSemaphore);
+        EXYNOS_LOGI(
+            "vkGetDeviceProcAddr sync diagnostic: device=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(device),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
+    if (std::strcmp(pName, "vkCreateFence") == 0) {
+        PFN_vkVoidFunction wrapper = reinterpret_cast<PFN_vkVoidFunction>(layer_CreateFence);
+        EXYNOS_LOGI(
+            "vkGetDeviceProcAddr sync diagnostic: device=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(device),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
     if (std::strcmp(pName, "vkCreateCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateCommandPool);
     if (std::strcmp(pName, "vkDestroyCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyCommandPool);
     if (std::strcmp(pName, "vkResetCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_ResetCommandPool);
