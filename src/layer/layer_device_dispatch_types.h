@@ -22,6 +22,10 @@ struct DeviceDispatch {
     PFN_vkDestroyFramebuffer destroy_framebuffer = nullptr;
     PFN_vkCreateSampler create_sampler = nullptr;
     PFN_vkDestroySampler destroy_sampler = nullptr;
+    PFN_vkCreateSemaphore create_semaphore = nullptr;
+    PFN_vkDestroySemaphore destroy_semaphore = nullptr;
+    PFN_vkCreateFence create_fence = nullptr;
+    PFN_vkDestroyFence destroy_fence = nullptr;
     PFN_vkCreateCommandPool create_command_pool = nullptr;
     PFN_vkDestroyCommandPool destroy_command_pool = nullptr;
     PFN_vkResetCommandPool reset_command_pool = nullptr;

@@ -4847,6 +4847,14 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         next_gdpa(*pDevice, "vkCreateSampler"));
     device_dispatch.destroy_sampler = reinterpret_cast<PFN_vkDestroySampler>(
         next_gdpa(*pDevice, "vkDestroySampler"));
+    device_dispatch.create_semaphore = reinterpret_cast<PFN_vkCreateSemaphore>(
+        next_gdpa(*pDevice, "vkCreateSemaphore"));
+    device_dispatch.destroy_semaphore = reinterpret_cast<PFN_vkDestroySemaphore>(
+        next_gdpa(*pDevice, "vkDestroySemaphore"));
+    device_dispatch.create_fence = reinterpret_cast<PFN_vkCreateFence>(
+        next_gdpa(*pDevice, "vkCreateFence"));
+    device_dispatch.destroy_fence = reinterpret_cast<PFN_vkDestroyFence>(
+        next_gdpa(*pDevice, "vkDestroyFence"));
     device_dispatch.create_command_pool = reinterpret_cast<PFN_vkCreateCommandPool>(
         next_gdpa(*pDevice, "vkCreateCommandPool"));
     device_dispatch.destroy_command_pool = reinterpret_cast<PFN_vkDestroyCommandPool>(
@@ -5870,8 +5878,64 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateCommandPool(
     const VkCommandPoolCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkCommandPool* pCommandPool) {
-    return handle_create_command_pool(
+    VkResult result = handle_create_command_pool(
         make_command_buffer_hook_context(), device, pCreateInfo, pAllocator, pCommandPool);
+    EXYNOS_LOGI(
+        "vkCreateCommandPool startup diagnostic: result=%d device=%p family=%u flags=0x%x pool=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? pCreateInfo->queueFamilyIndex : UINT32_MAX,
+        pCreateInfo ? static_cast<unsigned>(pCreateInfo->flags) : 0u,
+        pCommandPool ? reinterpret_cast<void*>(*pCommandPool) : nullptr);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSemaphore(
+    VkDevice device,
+    const VkSemaphoreCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkSemaphore* pSemaphore) {
+    DeviceDispatch dispatch{};
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_device_dispatch.find(dispatch_key(device));
+        if (it == g_device_dispatch.end() || !it->second.create_semaphore) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dispatch = it->second;
+    }
+    VkResult result = dispatch.create_semaphore(device, pCreateInfo, pAllocator, pSemaphore);
+    EXYNOS_LOGI(
+        "vkCreateSemaphore startup diagnostic: result=%d device=%p pNext=%p semaphore=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? pCreateInfo->pNext : nullptr,
+        pSemaphore ? reinterpret_cast<void*>(*pSemaphore) : nullptr);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFence(
+    VkDevice device,
+    const VkFenceCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkFence* pFence) {
+    DeviceDispatch dispatch{};
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_device_dispatch.find(dispatch_key(device));
+        if (it == g_device_dispatch.end() || !it->second.create_fence) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dispatch = it->second;
+    }
+    VkResult result = dispatch.create_fence(device, pCreateInfo, pAllocator, pFence);
+    EXYNOS_LOGI(
+        "vkCreateFence startup diagnostic: result=%d device=%p flags=0x%x fence=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? static_cast<unsigned>(pCreateInfo->flags) : 0u,
+        pFence ? reinterpret_cast<void*>(*pFence) : nullptr);
+    return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL layer_DestroyCommandPool(
@@ -5893,13 +5957,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_ResetCommandPool(
 VKAPI_ATTR VkResult VKAPI_CALL layer_BeginCommandBuffer(
     VkCommandBuffer commandBuffer,
     const VkCommandBufferBeginInfo* pBeginInfo) {
-    return handle_begin_command_buffer(
+    VkResult result = handle_begin_command_buffer(
         make_command_buffer_dispatch_context(),
         [](VkDevice device, VkCommandBuffer command_buffer, const DeviceDispatch& dispatch) {
             release_command_buffer_resources(device, command_buffer, dispatch);
         },
         commandBuffer,
         pBeginInfo);
+    EXYNOS_LOGI(
+        "vkBeginCommandBuffer startup diagnostic: result=%d commandBuffer=%p flags=0x%x.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(commandBuffer),
+        pBeginInfo ? static_cast<unsigned>(pBeginInfo->flags) : 0u);
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL layer_ResetCommandBuffer(
@@ -5918,8 +5988,18 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateCommandBuffers(
     VkDevice device,
     const VkCommandBufferAllocateInfo* pAllocateInfo,
     VkCommandBuffer* pCommandBuffers) {
-    return handle_allocate_command_buffers(
+    VkResult result = handle_allocate_command_buffers(
         make_command_buffer_hook_context(), device, pAllocateInfo, pCommandBuffers);
+    EXYNOS_LOGI(
+        "vkAllocateCommandBuffers startup diagnostic: result=%d device=%p pool=%p count=%u first=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        pAllocateInfo ? reinterpret_cast<void*>(pAllocateInfo->commandPool) : nullptr,
+        pAllocateInfo ? pAllocateInfo->commandBufferCount : 0u,
+        pCommandBuffers && pAllocateInfo && pAllocateInfo->commandBufferCount > 0
+            ? reinterpret_cast<void*>(pCommandBuffers[0])
+            : nullptr);
+    return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL layer_FreeCommandBuffers(
@@ -7439,6 +7519,8 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
     if (std::strcmp(pName, "vkCreateRenderPass") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateRenderPass);
     if (std::strcmp(pName, "vkCreateFramebuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateFramebuffer);
     if (std::strcmp(pName, "vkCreateSampler") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSampler);
+    if (std::strcmp(pName, "vkCreateSemaphore") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSemaphore);
+    if (std::strcmp(pName, "vkCreateFence") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateFence);
     if (std::strcmp(pName, "vkCreateCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateCommandPool);
     if (std::strcmp(pName, "vkDestroyCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyCommandPool);
     if (std::strcmp(pName, "vkResetCommandPool") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_ResetCommandPool);
