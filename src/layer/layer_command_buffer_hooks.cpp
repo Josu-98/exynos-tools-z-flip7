@@ -20,7 +20,12 @@ bool lookup_device_dispatch(
     }
 
     std::shared_lock<std::shared_mutex> guard(lock);
-    auto it = device_dispatch.find(dispatch_key(device));
+    void* raw_key = reinterpret_cast<void*>(device);
+    void* table_key = dispatch_key(device);
+    auto it = device_dispatch.find(raw_key);
+    if (it == device_dispatch.end() && table_key != raw_key) {
+        it = device_dispatch.find(table_key);
+    }
     if (it == device_dispatch.end()) {
         return false;
     }
@@ -43,19 +48,30 @@ bool gather_command_buffer_cleanup_state(
     out_compute_runtime->reset();
 
     std::shared_lock<std::shared_mutex> guard(context.lock);
-    auto it = context.device_dispatch.find(dispatch_key(device));
+    void* raw_key = reinterpret_cast<void*>(device);
+    void* table_key = dispatch_key(device);
+    auto it = context.device_dispatch.find(raw_key);
+    if (it == context.device_dispatch.end() && table_key != raw_key) {
+        it = context.device_dispatch.find(table_key);
+    }
     if (it == context.device_dispatch.end()) {
         return false;
     }
 
     *out_dispatch = it->second;
 
-    auto vma_it = context.vma_runtime.find(dispatch_key(device));
+    auto vma_it = context.vma_runtime.find(raw_key);
+    if (vma_it == context.vma_runtime.end() && table_key != raw_key) {
+        vma_it = context.vma_runtime.find(table_key);
+    }
     if (vma_it != context.vma_runtime.end() && vma_it->second) {
         *out_vma_runtime = vma_it->second;
     }
 
-    auto compute_it = context.compute_runtime.find(dispatch_key(device));
+    auto compute_it = context.compute_runtime.find(raw_key);
+    if (compute_it == context.compute_runtime.end() && table_key != raw_key) {
+        compute_it = context.compute_runtime.find(table_key);
+    }
     if (compute_it != context.compute_runtime.end() && compute_it->second) {
         *out_compute_runtime = compute_it->second;
     }
