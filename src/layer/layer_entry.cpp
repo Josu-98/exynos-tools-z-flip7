@@ -4857,6 +4857,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
 
     DeviceDispatch device_dispatch{};
     device_dispatch.get_device_proc_addr = next_gdpa;
+    auto resolve_backend_device_proc = [&](const char* name) -> PFN_vkVoidFunction {
+        PFN_vkVoidFunction proc = next_gdpa(*pDevice, name);
+        if (!proc && instance != VK_NULL_HANDLE && instance_dispatch.get_instance_proc_addr) {
+            proc = instance_dispatch.get_instance_proc_addr(instance, name);
+            if (proc) {
+                EXYNOS_LOGI(
+                    "Device dispatch startup diagnostic: resolved through instance GIPA name=%s proc=%p.",
+                    name,
+                    reinterpret_cast<void*>(proc));
+            }
+        }
+        return proc;
+    };
     device_dispatch.destroy_device = reinterpret_cast<PFN_vkDestroyDevice>(
         next_gdpa(*pDevice, "vkDestroyDevice"));
     device_dispatch.bind_buffer_memory = reinterpret_cast<PFN_vkBindBufferMemory>(
@@ -4900,19 +4913,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
     device_dispatch.destroy_fence = reinterpret_cast<PFN_vkDestroyFence>(
         next_gdpa(*pDevice, "vkDestroyFence"));
     device_dispatch.create_command_pool = reinterpret_cast<PFN_vkCreateCommandPool>(
-        next_gdpa(*pDevice, "vkCreateCommandPool"));
+        resolve_backend_device_proc("vkCreateCommandPool"));
     device_dispatch.destroy_command_pool = reinterpret_cast<PFN_vkDestroyCommandPool>(
-        next_gdpa(*pDevice, "vkDestroyCommandPool"));
+        resolve_backend_device_proc("vkDestroyCommandPool"));
     device_dispatch.reset_command_pool = reinterpret_cast<PFN_vkResetCommandPool>(
-        next_gdpa(*pDevice, "vkResetCommandPool"));
+        resolve_backend_device_proc("vkResetCommandPool"));
     device_dispatch.begin_command_buffer = reinterpret_cast<PFN_vkBeginCommandBuffer>(
-        next_gdpa(*pDevice, "vkBeginCommandBuffer"));
+        resolve_backend_device_proc("vkBeginCommandBuffer"));
     device_dispatch.reset_command_buffer = reinterpret_cast<PFN_vkResetCommandBuffer>(
-        next_gdpa(*pDevice, "vkResetCommandBuffer"));
+        resolve_backend_device_proc("vkResetCommandBuffer"));
     device_dispatch.allocate_command_buffers = reinterpret_cast<PFN_vkAllocateCommandBuffers>(
-        next_gdpa(*pDevice, "vkAllocateCommandBuffers"));
+        resolve_backend_device_proc("vkAllocateCommandBuffers"));
     device_dispatch.free_command_buffers = reinterpret_cast<PFN_vkFreeCommandBuffers>(
-        next_gdpa(*pDevice, "vkFreeCommandBuffers"));
+        resolve_backend_device_proc("vkFreeCommandBuffers"));
     device_dispatch.create_shader_module = reinterpret_cast<PFN_vkCreateShaderModule>(
         next_gdpa(*pDevice, "vkCreateShaderModule"));
     device_dispatch.destroy_shader_module = reinterpret_cast<PFN_vkDestroyShaderModule>(
