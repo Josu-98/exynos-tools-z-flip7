@@ -122,14 +122,21 @@ bool try_get_command_buffer_dispatch(
     auto it_dev = context.device_dispatch.find(device_key);
     void* raw_device_key = nullptr;
     void* current_device_dispatch_key = nullptr;
+    const char* dispatch_source = "ownership";
     if (it_dev == context.device_dispatch.end() && *out_device != VK_NULL_HANDLE) {
         raw_device_key = reinterpret_cast<void*>(*out_device);
         it_dev = context.device_dispatch.find(raw_device_key);
+        if (it_dev != context.device_dispatch.end()) {
+            dispatch_source = "raw-device";
+        }
     }
     if (it_dev == context.device_dispatch.end() && *out_device != VK_NULL_HANDLE) {
         current_device_dispatch_key = dispatch_key(*out_device);
         if (current_device_dispatch_key != raw_device_key) {
             it_dev = context.device_dispatch.find(current_device_dispatch_key);
+            if (it_dev != context.device_dispatch.end()) {
+                dispatch_source = "current-dispatch-key";
+            }
         }
     }
     if (it_dev == context.device_dispatch.end()) {
@@ -148,6 +155,15 @@ bool try_get_command_buffer_dispatch(
     }
 
     *out_dispatch = it_dev->second;
+    EXYNOS_LOGI(
+        "Command buffer dispatch resolved for %s: source=%s ownershipDeviceKey=%p rawDeviceKey=%p currentDeviceDispatchKey=%p device=%p beginProc=%p.",
+        api_name,
+        dispatch_source,
+        device_key,
+        raw_device_key,
+        current_device_dispatch_key,
+        reinterpret_cast<void*>(*out_device),
+        reinterpret_cast<void*>(out_dispatch->begin_command_buffer));
     return true;
 }
 
@@ -297,10 +313,25 @@ VkResult handle_begin_command_buffer(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     if (!dispatch.begin_command_buffer) {
+        EXYNOS_LOGW(
+            "vkBeginCommandBuffer dispatch has null backend proc for commandBuffer=%p device=%p.",
+            reinterpret_cast<void*>(command_buffer),
+            reinterpret_cast<void*>(device));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    EXYNOS_LOGI(
+        "vkBeginCommandBuffer backend call: proc=%p commandBuffer=%p device=%p flags=0x%x.",
+        reinterpret_cast<void*>(dispatch.begin_command_buffer),
+        reinterpret_cast<void*>(command_buffer),
+        reinterpret_cast<void*>(device),
+        begin_info ? static_cast<unsigned>(begin_info->flags) : 0u);
     VkResult result = dispatch.begin_command_buffer(command_buffer, begin_info);
+    EXYNOS_LOGI(
+        "vkBeginCommandBuffer backend result: result=%d commandBuffer=%p device=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(command_buffer),
+        reinterpret_cast<void*>(device));
     if (result == VK_SUCCESS && release_resources) {
         release_resources(device, command_buffer, dispatch);
     }
