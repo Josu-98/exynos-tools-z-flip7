@@ -7583,6 +7583,82 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetDeviceGroupSu
 }
 #endif
 
+using PFN_GetSwapchainGrallocUsageANDROIDCompat = VkResult(VKAPI_PTR*)(
+    VkDevice,
+    VkFormat,
+    VkImageUsageFlags,
+    int*);
+
+using PFN_GetSwapchainGrallocUsage2ANDROIDCompat = VkResult(VKAPI_PTR*)(
+    VkDevice,
+    VkFormat,
+    VkImageUsageFlags,
+    VkFlags,
+    uint64_t*,
+    uint64_t*);
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetSwapchainGrallocUsageANDROID(
+    VkDevice device,
+    VkFormat format,
+    VkImageUsageFlags imageUsage,
+    int* pGrallocUsage) {
+    auto backend = reinterpret_cast<PFN_GetSwapchainGrallocUsageANDROIDCompat>(
+        get_backend_device_proc_for_wrapper(device, "vkGetSwapchainGrallocUsageANDROID"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetSwapchainGrallocUsageANDROID wrapper: backend proc missing device=%p.",
+            reinterpret_cast<void*>(device));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+
+    const VkResult result = backend(device, format, imageUsage, pGrallocUsage);
+    EXYNOS_LOGI(
+        "vkGetSwapchainGrallocUsageANDROID wrapper: result=%d device=%p format=%d imageUsage=0x%x grallocUsage=0x%x.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        static_cast<int>(format),
+        static_cast<unsigned>(imageUsage),
+        pGrallocUsage ? static_cast<unsigned>(*pGrallocUsage) : 0);
+    return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetSwapchainGrallocUsage2ANDROID(
+    VkDevice device,
+    VkFormat format,
+    VkImageUsageFlags imageUsage,
+    VkFlags swapchainUsage,
+    uint64_t* pGrallocConsumerUsage,
+    uint64_t* pGrallocProducerUsage) {
+    auto backend = reinterpret_cast<PFN_GetSwapchainGrallocUsage2ANDROIDCompat>(
+        get_backend_device_proc_for_wrapper(device, "vkGetSwapchainGrallocUsage2ANDROID"));
+    if (!backend) {
+        EXYNOS_LOGW(
+            "vkGetSwapchainGrallocUsage2ANDROID wrapper: backend proc missing device=%p.",
+            reinterpret_cast<void*>(device));
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+
+    const VkResult result = backend(
+        device,
+        format,
+        imageUsage,
+        swapchainUsage,
+        pGrallocConsumerUsage,
+        pGrallocProducerUsage);
+    EXYNOS_LOGI(
+        "vkGetSwapchainGrallocUsage2ANDROID wrapper: result=%d device=%p format=%d imageUsage=0x%x swapchainUsage=0x%x consumerUsage=0x%llx producerUsage=0x%llx.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        static_cast<int>(format),
+        static_cast<unsigned>(imageUsage),
+        static_cast<unsigned>(swapchainUsage),
+        static_cast<unsigned long long>(
+            pGrallocConsumerUsage ? *pGrallocConsumerUsage : 0),
+        static_cast<unsigned long long>(
+            pGrallocProducerUsage ? *pGrallocProducerUsage : 0));
+    return result;
+}
+
 extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
     VkDevice device,
     const char* pName) {
@@ -7756,6 +7832,12 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
             pName,
             reinterpret_cast<void*>(proc),
             proc ? proc_source : "missing");
+    }
+    if (proc && std::strcmp(pName, "vkGetSwapchainGrallocUsageANDROID") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_GetSwapchainGrallocUsageANDROID);
+    }
+    if (proc && std::strcmp(pName, "vkGetSwapchainGrallocUsage2ANDROID") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(layer_GetSwapchainGrallocUsage2ANDROID);
     }
     if (!proc) {
         log_missing_backend_device_proc_once(device, pName);
