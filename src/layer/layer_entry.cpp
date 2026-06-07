@@ -7741,8 +7741,21 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
         return nullptr;
     }
     PFN_vkVoidFunction proc = dispatch.get_device_proc_addr(device, pName);
+    const char* proc_source = "backend-gdpa";
     if (!proc) {
         proc = try_instance_gipa_device_proc_fallback(device, pName);
+        proc_source = "instance-gipa-fallback";
+    }
+    if (std::strcmp(pName, "vkGetSwapchainGrallocUsageANDROID") == 0 ||
+        std::strcmp(pName, "vkGetSwapchainGrallocUsage2ANDROID") == 0 ||
+        std::strcmp(pName, "vkGetSwapchainGrallocUsage3ANDROID") == 0 ||
+        std::strcmp(pName, "vkGetSwapchainGrallocUsage4ANDROID") == 0) {
+        EXYNOS_LOGI(
+            "Android WSI device proc diagnostic: device=%p name=%s proc=%p source=%s.",
+            reinterpret_cast<void*>(device),
+            pName,
+            reinterpret_cast<void*>(proc),
+            proc ? proc_source : "missing");
     }
     if (!proc) {
         log_missing_backend_device_proc_once(device, pName);
