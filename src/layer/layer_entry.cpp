@@ -6995,10 +6995,44 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetIns
     if (std::strcmp(pName, "vkGetPhysicalDeviceFeatures2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures2);
     if (std::strcmp(pName, "vkDestroySurfaceKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroySurfaceKHR);
     if (std::strcmp(pName, "vkCreateAndroidSurfaceKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateAndroidSurfaceKHR);
-    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceSupportKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceSupportKHR);
-    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceCapabilitiesKHR);
-    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceFormatsKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormatsKHR);
-    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfacePresentModesKHR") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfacePresentModesKHR);
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceSupportKHR") == 0) {
+        auto wrapper = reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceSupportKHR);
+        EXYNOS_LOGI(
+            "vkGetInstanceProcAddr surface diagnostic: instance=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(instance),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0) {
+        auto wrapper =
+            reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceCapabilitiesKHR);
+        EXYNOS_LOGI(
+            "vkGetInstanceProcAddr surface diagnostic: instance=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(instance),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfaceFormatsKHR") == 0) {
+        auto wrapper = reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormatsKHR);
+        EXYNOS_LOGI(
+            "vkGetInstanceProcAddr surface diagnostic: instance=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(instance),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
+    if (std::strcmp(pName, "vkGetPhysicalDeviceSurfacePresentModesKHR") == 0) {
+        auto wrapper =
+            reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfacePresentModesKHR);
+        EXYNOS_LOGI(
+            "vkGetInstanceProcAddr surface diagnostic: instance=%p name=%s wrapper=%p.",
+            reinterpret_cast<void*>(instance),
+            pName,
+            reinterpret_cast<void*>(wrapper));
+        return wrapper;
+    }
     if (std::strcmp(pName, "vkGetPhysicalDeviceFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFormatProperties);
     if (std::strcmp(pName, "vkGetPhysicalDeviceImageFormatProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceImageFormatProperties);
     if (std::strcmp(pName, "vkGetPhysicalDeviceFormatProperties2") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFormatProperties2);
