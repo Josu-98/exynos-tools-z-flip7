@@ -5563,6 +5563,66 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     const VkImageCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkImage* pImage) {
+#ifdef __ANDROID__
+    constexpr VkStructureType kStructureTypeNativeBufferAndroid =
+        static_cast<VkStructureType>(1000010000);
+    struct NativeBufferUsage2AndroidCompat {
+        uint64_t consumer;
+        uint64_t producer;
+    };
+    struct NativeBufferAndroidCompat {
+        VkStructureType sType;
+        const void* pNext;
+        const void* handle;
+        int stride;
+        int format;
+        int usage;
+        NativeBufferUsage2AndroidCompat usage2;
+        uint64_t usage3;
+        const void* ahb;
+    };
+
+    const NativeBufferAndroidCompat* native_buffer = nullptr;
+    if (pCreateInfo) {
+        auto* next = reinterpret_cast<const VkBaseInStructure*>(pCreateInfo->pNext);
+        while (next) {
+            if (next->sType == kStructureTypeNativeBufferAndroid) {
+                native_buffer = reinterpret_cast<const NativeBufferAndroidCompat*>(next);
+                break;
+            }
+            next = next->pNext;
+        }
+    }
+    if (native_buffer) {
+        EXYNOS_LOGI(
+            "vkCreateImage native-buffer: enter device=%p format=%d extent=%ux%ux%u "
+            "mips=%u layers=%u samples=0x%x tiling=%d usage=0x%x flags=0x%x "
+            "sharing=%d queues=%u handle=%p stride=%d grallocFormat=%d "
+            "usage0=0x%x consumer=0x%llx producer=0x%llx usage3=0x%llx ahb=%p.",
+            reinterpret_cast<void*>(device),
+            pCreateInfo ? static_cast<int>(pCreateInfo->format) : 0,
+            pCreateInfo ? pCreateInfo->extent.width : 0,
+            pCreateInfo ? pCreateInfo->extent.height : 0,
+            pCreateInfo ? pCreateInfo->extent.depth : 0,
+            pCreateInfo ? pCreateInfo->mipLevels : 0,
+            pCreateInfo ? pCreateInfo->arrayLayers : 0,
+            pCreateInfo ? static_cast<unsigned>(pCreateInfo->samples) : 0,
+            pCreateInfo ? static_cast<int>(pCreateInfo->tiling) : 0,
+            pCreateInfo ? static_cast<unsigned>(pCreateInfo->usage) : 0,
+            pCreateInfo ? static_cast<unsigned>(pCreateInfo->flags) : 0,
+            pCreateInfo ? static_cast<int>(pCreateInfo->sharingMode) : 0,
+            pCreateInfo ? pCreateInfo->queueFamilyIndexCount : 0,
+            native_buffer->handle,
+            native_buffer->stride,
+            native_buffer->format,
+            static_cast<unsigned>(native_buffer->usage),
+            static_cast<unsigned long long>(native_buffer->usage2.consumer),
+            static_cast<unsigned long long>(native_buffer->usage2.producer),
+            static_cast<unsigned long long>(native_buffer->usage3),
+            native_buffer->ahb);
+    }
+#endif
+
     DeviceDispatch dispatch{};
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
     {
@@ -5660,6 +5720,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     }
 
     VkResult result = dispatch.create_image(device, create_info_for_driver, pAllocator, pImage);
+#ifdef __ANDROID__
+    if (native_buffer) {
+        EXYNOS_LOGI(
+            "vkCreateImage native-buffer: result=%d image=%p device=%p.",
+            static_cast<int>(result),
+            pImage ? reinterpret_cast<void*>(*pImage) : nullptr,
+            reinterpret_cast<void*>(device));
+    }
+#endif
     if (result == VK_SUCCESS && pImage && *pImage != VK_NULL_HANDLE) {
         track_created_image(
             device,
