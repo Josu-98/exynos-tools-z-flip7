@@ -5625,21 +5625,63 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
 
     DeviceDispatch dispatch{};
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        void* key = dispatch_key(device);
-        auto it = g_device_dispatch.find(key);
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+#ifdef __ANDROID__
+            if (native_buffer) {
+                EXYNOS_LOGW(
+                    "vkCreateImage native-buffer: missing device dispatch device=%p "
+                    "rawKey=%p dispatchKey=%p.",
+                    reinterpret_cast<void*>(device),
+                    dev_raw_key,
+                    dev_dispatch_key);
+            }
+#endif
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
-        auto it_phys = g_device_to_physical_handle.find(key);
+#ifdef __ANDROID__
+        if (native_buffer) {
+            EXYNOS_LOGI(
+                "vkCreateImage native-buffer: dispatch source=%s rawKey=%p "
+                "dispatchKey=%p createImage=%p.",
+                dispatch_source,
+                dev_raw_key,
+                dev_dispatch_key,
+                reinterpret_cast<void*>(dispatch.create_image));
+        }
+#endif
+        auto it_phys = g_device_to_physical_handle.find(dev_raw_key);
+        if (it_phys == g_device_to_physical_handle.end() &&
+            dev_dispatch_key != dev_raw_key) {
+            it_phys = g_device_to_physical_handle.find(dev_dispatch_key);
+        }
         if (it_phys != g_device_to_physical_handle.end()) {
             physical_device = it_phys->second;
         }
     }
 
     if (!dispatch.create_image) {
+        dispatch.create_image = reinterpret_cast<PFN_vkCreateImage>(
+            get_backend_device_proc_for_wrapper(device, "vkCreateImage"));
+    }
+    if (!dispatch.create_image) {
+#ifdef __ANDROID__
+        if (native_buffer) {
+            EXYNOS_LOGW(
+                "vkCreateImage native-buffer: backend proc missing device=%p.",
+                reinterpret_cast<void*>(device));
+        }
+#endif
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
