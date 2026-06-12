@@ -5317,20 +5317,66 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(
     VkBuffer buffer,
     VkDeviceMemory memory,
     VkDeviceSize memoryOffset) {
+    EXYNOS_LOGI(
+        "vkBindBufferMemory wrapper: enter device=%p buffer=%p memory=%p offset=%llu.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(buffer),
+        reinterpret_cast<void*>(memory),
+        static_cast<unsigned long long>(memoryOffset));
+
     DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkBindBufferMemory wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
+        EXYNOS_LOGI(
+            "vkBindBufferMemory wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s bindBufferMemory=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source,
+            reinterpret_cast<void*>(dispatch.bind_buffer_memory));
     }
+
     if (!dispatch.bind_buffer_memory) {
+        EXYNOS_LOGW(
+            "vkBindBufferMemory wrapper: backend proc missing device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    EXYNOS_LOGI(
+        "vkBindBufferMemory wrapper: pre-dispatch device=%p buffer=%p memory=%p offset=%llu.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(buffer),
+        reinterpret_cast<void*>(memory),
+        static_cast<unsigned long long>(memoryOffset));
+
     VkResult result = dispatch.bind_buffer_memory(device, buffer, memory, memoryOffset);
+    EXYNOS_LOGI(
+        "vkBindBufferMemory wrapper: result=%d device=%p buffer=%p memory=%p offset=%llu.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(buffer),
+        reinterpret_cast<void*>(memory),
+        static_cast<unsigned long long>(memoryOffset));
     if (result == VK_SUCCESS && buffer != VK_NULL_HANDLE) {
         std::lock_guard<std::shared_mutex> guard(g_lock);
         g_buffer_bindings[dispatch_key(buffer)] = TrackedBufferBinding{device, memory, memoryOffset};
