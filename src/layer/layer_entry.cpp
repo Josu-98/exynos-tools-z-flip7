@@ -5454,20 +5454,58 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_MapMemory(
     VkDeviceSize size,
     VkMemoryMapFlags flags,
     void** ppData) {
+    EXYNOS_LOGI(
+        "vkMapMemory wrapper: enter device=%p memory=%p offset=%llu size=%llu flags=0x%x.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(memory),
+        static_cast<unsigned long long>(offset),
+        static_cast<unsigned long long>(size),
+        static_cast<unsigned int>(flags));
+
     DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkMapMemory wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
+        EXYNOS_LOGI(
+            "vkMapMemory wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s mapMemory=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source,
+            reinterpret_cast<void*>(dispatch.map_memory));
     }
     if (!dispatch.map_memory) {
+        EXYNOS_LOGW(
+            "vkMapMemory wrapper: backend proc missing device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     VkResult result = dispatch.map_memory(device, memory, offset, size, flags, ppData);
+    EXYNOS_LOGI(
+        "vkMapMemory wrapper: result=%d device=%p memory=%p data=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(memory),
+        ppData ? *ppData : nullptr);
     if (result == VK_SUCCESS && memory != VK_NULL_HANDLE && ppData && *ppData) {
         std::lock_guard<std::shared_mutex> guard(g_lock);
         g_memory_maps[dispatch_key(memory)] = TrackedMemoryMap{device, offset, size, *ppData};
@@ -5481,7 +5519,12 @@ VKAPI_ATTR void VKAPI_CALL layer_UnmapMemory(
     DeviceDispatch dispatch{};
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        void* dev_raw_key = device_key(device);
+        void* dev_dispatch_key = dispatch_key(device);
+        auto it = g_device_dispatch.find(dev_raw_key);
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+        }
         if (it != g_device_dispatch.end()) {
             dispatch = it->second;
         }
