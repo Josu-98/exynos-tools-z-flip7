@@ -6115,22 +6115,63 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateRenderPass(
     const VkRenderPassCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkRenderPass* pRenderPass) {
+    EXYNOS_LOGI(
+        "vkCreateRenderPass wrapper: enter device=%p attachments=%u subpasses=%u dependencies=%u.",
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? pCreateInfo->attachmentCount : 0u,
+        pCreateInfo ? pCreateInfo->subpassCount : 0u,
+        pCreateInfo ? pCreateInfo->dependencyCount : 0u);
+
     DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateRenderPass wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
+        EXYNOS_LOGI(
+            "vkCreateRenderPass wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p "
+            "source=%s createRenderPass=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source,
+            reinterpret_cast<void*>(dispatch.create_render_pass));
     }
 
     if (!dispatch.create_render_pass) {
+        EXYNOS_LOGW(
+            "vkCreateRenderPass wrapper: backend proc missing device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     auto create_info_copy = clone_render_pass_create_info(pCreateInfo);
-    return dispatch.create_render_pass(device, create_info_copy.ptr(), pAllocator, pRenderPass);
+    VkResult result =
+        dispatch.create_render_pass(device, create_info_copy.ptr(), pAllocator, pRenderPass);
+    EXYNOS_LOGI(
+        "vkCreateRenderPass wrapper: result=%d device=%p renderPass=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        result == VK_SUCCESS && pRenderPass
+            ? reinterpret_cast<void*>(*pRenderPass)
+            : nullptr);
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFramebuffer(
