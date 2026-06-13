@@ -5545,17 +5545,48 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     const VkGraphicsPipelineCreateInfo* pCreateInfos,
     const VkAllocationCallbacks* pAllocator,
     VkPipeline* pPipelines) {
+    EXYNOS_LOGI(
+        "vkCreateGraphicsPipelines wrapper: enter device=%p cache=%p count=%u.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(pipelineCache),
+        createInfoCount);
+
     DeviceDispatch dispatch{};
     DeviceRuntime device_runtime{};
     bool has_device_runtime = false;
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateGraphicsPipelines wrapper: lookup miss device=%p rawKey=%p "
+                "dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
-        auto it_runtime = g_device_runtime.find(dispatch_key(device));
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: lookup hit device=%p rawKey=%p "
+            "dispatchKey=%p source=%s createGraphicsPipelines=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source,
+            reinterpret_cast<void*>(dispatch.create_graphics_pipelines));
+
+        auto it_runtime = g_device_runtime.find(dev_raw_key);
+        if (it_runtime == g_device_runtime.end() && dev_dispatch_key != dev_raw_key) {
+            it_runtime = g_device_runtime.find(dev_dispatch_key);
+        }
         if (it_runtime != g_device_runtime.end()) {
             device_runtime = it_runtime->second;
             has_device_runtime = true;
@@ -5567,13 +5598,22 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     }
 
     if (!pCreateInfos || createInfoCount == 0) {
-        return dispatch.create_graphics_pipelines(
+        VkResult result = dispatch.create_graphics_pipelines(
             device,
             pipelineCache,
             createInfoCount,
             pCreateInfos,
             pAllocator,
             pPipelines);
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            createInfoCount,
+            result == VK_SUCCESS && pPipelines
+                ? reinterpret_cast<void*>(pPipelines[0])
+                : nullptr);
+        return result;
     }
 
     ClonedGraphicsPipelineCreateInfos cloned_create_infos =
@@ -5638,13 +5678,22 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             inspection_result.sanitized_empty_specialization_data_blocks);
     }
     const VkGraphicsPipelineCreateInfo* forwarded_create_infos = cloned_create_infos.data();
-    return dispatch.create_graphics_pipelines(
+    VkResult result = dispatch.create_graphics_pipelines(
         device,
         pipelineCache,
         createInfoCount,
         forwarded_create_infos ? forwarded_create_infos : pCreateInfos,
         pAllocator,
         pPipelines);
+    EXYNOS_LOGI(
+        "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        createInfoCount,
+        result == VK_SUCCESS && pPipelines
+            ? reinterpret_cast<void*>(pPipelines[0])
+            : nullptr);
+    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
