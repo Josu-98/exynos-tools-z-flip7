@@ -417,6 +417,270 @@ GraphicsPipelineInspectionResult inspect_and_patch_graphics_pipeline_create_info
     return result;
 }
 
+static std::string bounded_graphics_pipeline_string(const char* value) {
+    if (!value) {
+        return "<null>";
+    }
+    constexpr size_t kMaxLength = 60;
+    const size_t length = strnlen(value, kMaxLength + 1);
+    if (length <= kMaxLength) {
+        return std::string(value, length);
+    }
+    return std::string(value, kMaxLength) + "...";
+}
+
+static std::string graphics_pipeline_pnext_s_types(const void* pNext) {
+    std::ostringstream stream;
+    const VkBaseInStructure* node = reinterpret_cast<const VkBaseInStructure*>(pNext);
+    uint32_t count = 0;
+    while (node && count < 16) {
+        if (count != 0) {
+            stream << ',';
+        }
+        stream << static_cast<uint32_t>(node->sType);
+        ++count;
+        node = reinterpret_cast<const VkBaseInStructure*>(node->pNext);
+    }
+    if (node) {
+        stream << ",truncated";
+    }
+    return count == 0 ? "none" : stream.str();
+}
+
+static void log_graphics_pipeline_fingerprint(
+    uint64_t sequence,
+    uint32_t index,
+    const VkGraphicsPipelineCreateInfo& create_info) {
+    const unsigned long long sequence_value = static_cast<unsigned long long>(sequence);
+    EXYNOS_LOGI(
+        "vkCreateGraphicsPipelines wrapper: fingerprint seq=%llu index=%u flags=0x%llx "
+        "stageCount=%u layout=%p renderPass=%p subpass=%u basePipelineHandle=%p "
+        "basePipelineIndex=%d topPNext=%s.",
+        sequence_value,
+        index,
+        static_cast<unsigned long long>(create_info.flags),
+        create_info.stageCount,
+        reinterpret_cast<void*>(create_info.layout),
+        reinterpret_cast<void*>(create_info.renderPass),
+        create_info.subpass,
+        reinterpret_cast<void*>(create_info.basePipelineHandle),
+        static_cast<int>(create_info.basePipelineIndex),
+        graphics_pipeline_pnext_s_types(create_info.pNext).c_str());
+
+    const VkPipelineShaderStageCreateInfo* stages = create_info.pStages;
+    for (uint32_t stage_index = 0; stage_index < create_info.stageCount; ++stage_index) {
+        if (!stages) {
+            EXYNOS_LOGI(
+                "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
+                "stageIndex=%u absent=true.",
+                sequence_value,
+                index,
+                stage_index);
+            continue;
+        }
+
+        const VkPipelineShaderStageCreateInfo& stage = stages[stage_index];
+        if (stage.pSpecializationInfo) {
+            EXYNOS_LOGI(
+                "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
+                "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
+                "specializationMapEntries=%u specializationDataSize=%zu stagePNext=%s.",
+                sequence_value,
+                index,
+                stage_index,
+                static_cast<unsigned long long>(stage.stage),
+                static_cast<unsigned long long>(stage.flags),
+                reinterpret_cast<void*>(stage.module),
+                bounded_graphics_pipeline_string(stage.pName).c_str(),
+                stage.pSpecializationInfo->mapEntryCount,
+                stage.pSpecializationInfo->dataSize,
+                graphics_pipeline_pnext_s_types(stage.pNext).c_str());
+        } else {
+            EXYNOS_LOGI(
+                "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
+                "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
+                "specialization=absent stagePNext=%s.",
+                sequence_value,
+                index,
+                stage_index,
+                static_cast<unsigned long long>(stage.stage),
+                static_cast<unsigned long long>(stage.flags),
+                reinterpret_cast<void*>(stage.module),
+                bounded_graphics_pipeline_string(stage.pName).c_str(),
+                graphics_pipeline_pnext_s_types(stage.pNext).c_str());
+        }
+    }
+
+    if (create_info.pVertexInputState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-vertex seq=%llu index=%u "
+            "bindingCount=%u attributeCount=%u.",
+            sequence_value,
+            index,
+            create_info.pVertexInputState->vertexBindingDescriptionCount,
+            create_info.pVertexInputState->vertexAttributeDescriptionCount);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-vertex seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pInputAssemblyState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-input-assembly seq=%llu index=%u "
+            "topology=%u primitiveRestartEnable=%d.",
+            sequence_value,
+            index,
+            static_cast<uint32_t>(create_info.pInputAssemblyState->topology),
+            create_info.pInputAssemblyState->primitiveRestartEnable);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-input-assembly seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pTessellationState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-tessellation seq=%llu index=%u "
+            "patchControlPoints=%u.",
+            sequence_value,
+            index,
+            create_info.pTessellationState->patchControlPoints);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-tessellation seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pViewportState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-viewport seq=%llu index=%u "
+            "viewportCount=%u viewportsNull=%d scissorCount=%u scissorsNull=%d.",
+            sequence_value,
+            index,
+            create_info.pViewportState->viewportCount,
+            !create_info.pViewportState->pViewports,
+            create_info.pViewportState->scissorCount,
+            !create_info.pViewportState->pScissors);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-viewport seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pRasterizationState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-rasterizer seq=%llu index=%u "
+            "discard=%d depthClampEnable=%d polygonMode=%u cullMode=%u frontFace=%u "
+            "depthBiasEnable=%d lineWidth=%.6f.",
+            sequence_value,
+            index,
+            create_info.pRasterizationState->rasterizerDiscardEnable,
+            create_info.pRasterizationState->depthClampEnable,
+            static_cast<uint32_t>(create_info.pRasterizationState->polygonMode),
+            static_cast<uint32_t>(create_info.pRasterizationState->cullMode),
+            static_cast<uint32_t>(create_info.pRasterizationState->frontFace),
+            create_info.pRasterizationState->depthBiasEnable,
+            static_cast<double>(create_info.pRasterizationState->lineWidth));
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-rasterizer seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pMultisampleState) {
+        const VkPipelineMultisampleStateCreateInfo* multisample_info =
+            create_info.pMultisampleState;
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-multisample seq=%llu index=%u "
+            "sampleCount=%u sampleShadingEnable=%d minSampleShading=%.6f sampleMaskNull=%d "
+            "alphaToCoverageEnable=%d alphaToOneEnable=%d.",
+            sequence_value,
+            index,
+            static_cast<uint32_t>(multisample_info->rasterizationSamples),
+            multisample_info->sampleShadingEnable,
+            static_cast<double>(multisample_info->minSampleShading),
+            !multisample_info->pSampleMask,
+            multisample_info->alphaToCoverageEnable,
+            multisample_info->alphaToOneEnable);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-multisample seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pDepthStencilState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-depth-stencil seq=%llu index=%u "
+            "depthTest=%d depthWrite=%d depthBoundsTest=%d stencilTest=%d depthCompareOp=%u "
+            "frontCompareOp=%u backCompareOp=%u frontWriteMask=0x%llx backWriteMask=0x%llx.",
+            sequence_value,
+            index,
+            create_info.pDepthStencilState->depthTestEnable,
+            create_info.pDepthStencilState->depthWriteEnable,
+            create_info.pDepthStencilState->depthBoundsTestEnable,
+            create_info.pDepthStencilState->stencilTestEnable,
+            static_cast<uint32_t>(create_info.pDepthStencilState->depthCompareOp),
+            static_cast<uint32_t>(create_info.pDepthStencilState->front.compareOp),
+            static_cast<uint32_t>(create_info.pDepthStencilState->back.compareOp),
+            static_cast<unsigned long long>(create_info.pDepthStencilState->front.writeMask),
+            static_cast<unsigned long long>(create_info.pDepthStencilState->back.writeMask));
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-depth-stencil seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pColorBlendState) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-color-blend seq=%llu index=%u "
+            "logicOpEnable=%d logicOp=%u attachmentCount=%u attachmentsNull=%d.",
+            sequence_value,
+            index,
+            create_info.pColorBlendState->logicOpEnable,
+            static_cast<uint32_t>(create_info.pColorBlendState->logicOp),
+            create_info.pColorBlendState->attachmentCount,
+            !create_info.pColorBlendState->pAttachments);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-color-blend seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+
+    if (create_info.pDynamicState) {
+        std::ostringstream dynamic_states;
+        const uint32_t dynamic_state_count = create_info.pDynamicState->dynamicStateCount;
+        const VkDynamicState* states = create_info.pDynamicState->pDynamicStates;
+        for (uint32_t i = 0; states && i < dynamic_state_count; ++i) {
+            if (i != 0) {
+                dynamic_states << ',';
+            }
+            dynamic_states << static_cast<uint32_t>(states[i]);
+        }
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-dynamic-state seq=%llu index=%u "
+            "count=%u statesNull=%d values=%s.",
+            sequence_value,
+            index,
+            dynamic_state_count,
+            !states,
+            dynamic_states.str().empty() ? "none" : dynamic_states.str().c_str());
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint-dynamic-state seq=%llu index=%u absent=true.",
+            sequence_value,
+            index);
+    }
+}
+
 #if defined(__GNUC__)
 #define EXYNOS_LAYER_EXPORT __attribute__((visibility("default")))
 #else
@@ -5545,11 +5809,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     const VkGraphicsPipelineCreateInfo* pCreateInfos,
     const VkAllocationCallbacks* pAllocator,
     VkPipeline* pPipelines) {
+    static std::atomic<uint64_t> g_graphics_pipeline_sequence{0};
+    const uint64_t sequence = static_cast<uint64_t>(
+        g_graphics_pipeline_sequence.fetch_add(1, std::memory_order_relaxed) + 1);
     EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: enter device=%p cache=%p count=%u.",
+        "vkCreateGraphicsPipelines wrapper: enter device=%p cache=%p count=%u seq=%llu.",
         reinterpret_cast<void*>(device),
         reinterpret_cast<void*>(pipelineCache),
-        createInfoCount);
+        createInfoCount,
+        static_cast<unsigned long long>(sequence));
     static std::mutex create_graphics_pipelines_mutex;
 
     DeviceDispatch dispatch{};
@@ -5568,21 +5836,23 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
         if (it == g_device_dispatch.end()) {
             EXYNOS_LOGW(
                 "vkCreateGraphicsPipelines wrapper: lookup miss device=%p rawKey=%p "
-                "dispatchKey=%p.",
+                "dispatchKey=%p seq=%llu.",
                 reinterpret_cast<void*>(device),
                 dev_raw_key,
-                dev_dispatch_key);
+                dev_dispatch_key,
+                static_cast<unsigned long long>(sequence));
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
         EXYNOS_LOGI(
             "vkCreateGraphicsPipelines wrapper: lookup hit device=%p rawKey=%p "
-            "dispatchKey=%p source=%s createGraphicsPipelines=%p.",
+            "dispatchKey=%p source=%s createGraphicsPipelines=%p seq=%llu.",
             reinterpret_cast<void*>(device),
             dev_raw_key,
             dev_dispatch_key,
             dispatch_source,
-            reinterpret_cast<void*>(dispatch.create_graphics_pipelines));
+            reinterpret_cast<void*>(dispatch.create_graphics_pipelines),
+            static_cast<unsigned long long>(sequence));
 
         auto it_runtime = g_device_runtime.find(dev_raw_key);
         if (it_runtime == g_device_runtime.end() && dev_dispatch_key != dev_raw_key) {
@@ -5601,17 +5871,22 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     if (!pCreateInfos || createInfoCount == 0) {
         EXYNOS_LOGI(
             "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
-            "device=%p cache=%p count=%u.",
+            "device=%p cache=%p count=%u seq=%llu.",
             reinterpret_cast<void*>(device),
             reinterpret_cast<void*>(pipelineCache),
-            createInfoCount);
+            createInfoCount,
+            static_cast<unsigned long long>(sequence));
         std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
         EXYNOS_LOGI(
             "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
-            "device=%p cache=%p count=%u.",
+            "device=%p cache=%p count=%u seq=%llu.",
             reinterpret_cast<void*>(device),
             reinterpret_cast<void*>(pipelineCache),
-            createInfoCount);
+            createInfoCount,
+            static_cast<unsigned long long>(sequence));
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: fingerprint skipped seq=%llu count=0 reason=no-create-info.",
+            static_cast<unsigned long long>(sequence));
         VkResult result = dispatch.create_graphics_pipelines(
             device,
             pipelineCache,
@@ -5620,13 +5895,14 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             pAllocator,
             pPipelines);
         EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p.",
+            "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p seq=%llu.",
             static_cast<int>(result),
             reinterpret_cast<void*>(device),
             createInfoCount,
             result == VK_SUCCESS && pPipelines
                 ? reinterpret_cast<void*>(pPipelines[0])
-                : nullptr);
+                : nullptr,
+            static_cast<unsigned long long>(sequence));
         return result;
     }
 
@@ -5694,17 +5970,22 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     const VkGraphicsPipelineCreateInfo* forwarded_create_infos = cloned_create_infos.data();
     EXYNOS_LOGI(
         "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
-        "device=%p cache=%p count=%u.",
+        "device=%p cache=%p count=%u seq=%llu.",
         reinterpret_cast<void*>(device),
         reinterpret_cast<void*>(pipelineCache),
-        createInfoCount);
+        createInfoCount,
+        static_cast<unsigned long long>(sequence));
     std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
     EXYNOS_LOGI(
         "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
-        "device=%p cache=%p count=%u.",
+        "device=%p cache=%p count=%u seq=%llu.",
         reinterpret_cast<void*>(device),
         reinterpret_cast<void*>(pipelineCache),
-        createInfoCount);
+        createInfoCount,
+        static_cast<unsigned long long>(sequence));
+    for (uint32_t i = 0; i < createInfoCount; ++i) {
+        log_graphics_pipeline_fingerprint(sequence, i, forwarded_create_infos[i]);
+    }
     VkResult result = dispatch.create_graphics_pipelines(
         device,
         pipelineCache,
@@ -5713,13 +5994,14 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
         pAllocator,
         pPipelines);
     EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p.",
+        "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p seq=%llu.",
         static_cast<int>(result),
         reinterpret_cast<void*>(device),
         createInfoCount,
         result == VK_SUCCESS && pPipelines
             ? reinterpret_cast<void*>(pPipelines[0])
-            : nullptr);
+            : nullptr,
+        static_cast<unsigned long long>(sequence));
     return result;
 }
 
