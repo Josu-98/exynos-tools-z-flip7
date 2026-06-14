@@ -54,6 +54,7 @@
 #include "layer_temp_arena.h"
 #include "layer_vk_struct_clone.h"
 #include "layer_vk_struct_utils.h"
+#include "comparator_fragment_spv.inc"
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -887,29 +888,83 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    VkResult result = backend_create_shader_module(
-        device, pCreateInfo, pAllocator, pShaderModule);
+    VkResult result = VK_SUCCESS;
+    VkShaderModule module_handle = VK_NULL_HANDLE;
+    size_t provenance_code_size = 0u;
+    uint64_t provenance_hash = 0ull;
+    bool substitution_applied = false;
 
-    if (result == VK_SUCCESS && pShaderModule && *pShaderModule != VK_NULL_HANDLE &&
-        pCreateInfo && pCreateInfo->pCode) {
-        const uint8_t* code_bytes = reinterpret_cast<const uint8_t*>(pCreateInfo->pCode);
-        const size_t code_size = pCreateInfo->codeSize;
-        const uint64_t hash = fnv1a_64_hash(code_bytes, code_size);
-        EXYNOS_LOGI(
-            "vkCreateShaderModule wrapper: result=%d device=%p module=%p codeSize=%zu hash=0x%016llx.",
-            static_cast<int>(result),
-            reinterpret_cast<void*>(device),
-            reinterpret_cast<void*>(*pShaderModule),
-            code_size,
-            static_cast<unsigned long long>(hash));
-        dump_target_shader_if_match(code_bytes, code_size, hash);
-        store_shader_module_provenance(device, *pShaderModule, code_size, hash);
+    if (pCreateInfo && pCreateInfo->pCode) {
+        const uint8_t* original_code_bytes = reinterpret_cast<const uint8_t*>(pCreateInfo->pCode);
+        const size_t original_code_size = pCreateInfo->codeSize;
+        const uint64_t original_hash = fnv1a_64_hash(original_code_bytes, original_code_size);
+
+        if (original_hash == kTargetFragmentHash) {
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_comparator_fragment_word_count();
+            const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_comparator_fragment_words();
+
+            VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
+            replacement_create_info.pCode = replacement_words;
+            replacement_create_info.codeSize = replacement_code_size;
+
+            EXYNOS_LOGI(
+                "vkCreateShaderModule wrapper: substitute-target-fragment target=0x%016llx "
+                "replacement=0x%016llx originalBytes=%zu replacementBytes=%zu.",
+                static_cast<unsigned long long>(kTargetFragmentHash),
+                static_cast<unsigned long long>(kComparatorFragmentHash),
+                original_code_size,
+                replacement_code_size);
+
+            dump_target_shader_if_match(original_code_bytes, original_code_size, original_hash);
+            result = backend_create_shader_module(
+                device, &replacement_create_info, pAllocator, &module_handle);
+            substitution_applied = true;
+            provenance_code_size = original_code_size;
+            provenance_hash = kTargetFragmentHash;
+        }
+    }
+
+    if (!substitution_applied) {
+        result = backend_create_shader_module(
+            device, pCreateInfo, pAllocator, &module_handle);
+    }
+
+    if (pShaderModule) {
+        *pShaderModule = module_handle;
+    }
+
+    if (result == VK_SUCCESS && module_handle && module_handle != VK_NULL_HANDLE) {
+        if (substitution_applied) {
+            EXYNOS_LOGI(
+                "vkCreateShaderModule wrapper: substitute-target-fragment result=%d device=%p "
+                "module=%p originalBytes=%zu targetHash=0x%016llx.",
+                static_cast<int>(result),
+                reinterpret_cast<void*>(device),
+                reinterpret_cast<void*>(module_handle),
+                provenance_code_size,
+                static_cast<unsigned long long>(provenance_hash));
+            store_shader_module_provenance(device, module_handle, provenance_code_size, provenance_hash);
+        } else if (pCreateInfo && pCreateInfo->pCode) {
+            const uint8_t* code_bytes = reinterpret_cast<const uint8_t*>(pCreateInfo->pCode);
+            const size_t code_size = pCreateInfo->codeSize;
+            const uint64_t hash = fnv1a_64_hash(code_bytes, code_size);
+            EXYNOS_LOGI(
+                "vkCreateShaderModule wrapper: result=%d device=%p module=%p codeSize=%zu hash=0x%016llx.",
+                static_cast<int>(result),
+                reinterpret_cast<void*>(device),
+                reinterpret_cast<void*>(module_handle),
+                code_size,
+                static_cast<unsigned long long>(hash));
+            dump_target_shader_if_match(code_bytes, code_size, hash);
+            store_shader_module_provenance(device, module_handle, code_size, hash);
+        }
     } else {
         EXYNOS_LOGI(
             "vkCreateShaderModule wrapper: result=%d device=%p module=%p.",
             static_cast<int>(result),
             reinterpret_cast<void*>(device),
-            pShaderModule ? reinterpret_cast<void*>(*pShaderModule) : nullptr);
+            module_handle ? reinterpret_cast<void*>(module_handle) : nullptr);
     }
 
     return result;
