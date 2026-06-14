@@ -20,6 +20,8 @@ std::unordered_map<void*, std::shared_ptr<VmaRuntime>> g_vma_runtime;
 std::unordered_map<StorageViewKey, VkImageView, StorageViewKeyHash> g_storage_views;
 std::unordered_map<void*, DecodeImageState> g_decode_image_state;
 std::unordered_map<BcnSupportKey, bool, BcnSupportKeyHash> g_bcn_native_support_cache;
+std::unordered_map<void*, ShaderModuleProvenance> g_shader_module_provenance;
+std::mutex g_shader_module_provenance_mutex;
 
 std::atomic<bool> g_warned_missing_cmd_buffer_map{false};
 std::atomic<bool> g_warned_cmd_buffer_dispatch_fallback{false};

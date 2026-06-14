@@ -447,6 +447,28 @@ static std::string graphics_pipeline_pnext_s_types(const void* pNext) {
     return count == 0 ? "none" : stream.str();
 }
 
+bool get_shader_module_provenance(
+    void* module_handle,
+    VkDevice* out_device,
+    size_t* out_code_size,
+    uint64_t* out_hash) {
+    std::lock_guard<std::mutex> guard(g_shader_module_provenance_mutex);
+    auto it = g_shader_module_provenance.find(module_handle);
+    if (it == g_shader_module_provenance.end()) {
+        return false;
+    }
+    if (out_device) {
+        *out_device = it->second.device;
+    }
+    if (out_code_size) {
+        *out_code_size = it->second.code_size;
+    }
+    if (out_hash) {
+        *out_hash = it->second.hash;
+    }
+    return true;
+}
+
 static void log_graphics_pipeline_fingerprint(
     uint64_t sequence,
     uint32_t index,
@@ -480,34 +502,52 @@ static void log_graphics_pipeline_fingerprint(
         }
 
         const VkPipelineShaderStageCreateInfo& stage = stages[stage_index];
-        if (stage.pSpecializationInfo) {
-            EXYNOS_LOGI(
-                "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
-                "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
-                "specializationMapEntries=%u specializationDataSize=%zu stagePNext=%s.",
-                sequence_value,
-                index,
-                stage_index,
-                static_cast<unsigned long long>(stage.stage),
-                static_cast<unsigned long long>(stage.flags),
-                reinterpret_cast<void*>(stage.module),
-                bounded_graphics_pipeline_string(stage.pName).c_str(),
-                stage.pSpecializationInfo->mapEntryCount,
-                stage.pSpecializationInfo->dataSize,
-                graphics_pipeline_pnext_s_types(stage.pNext).c_str());
-        } else {
-            EXYNOS_LOGI(
-                "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
-                "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
-                "specialization=absent stagePNext=%s.",
-                sequence_value,
-                index,
-                stage_index,
-                static_cast<unsigned long long>(stage.stage),
-                static_cast<unsigned long long>(stage.flags),
-                reinterpret_cast<void*>(stage.module),
-                bounded_graphics_pipeline_string(stage.pName).c_str(),
-                graphics_pipeline_pnext_s_types(stage.pNext).c_str());
+        {
+            bool module_tracked = false;
+            size_t module_code_size = 0u;
+            uint64_t module_hash = 0ull;
+            VkDevice module_device = VK_NULL_HANDLE;
+            if (stage.module != VK_NULL_HANDLE) {
+                module_tracked = get_shader_module_provenance(
+                    stage.module, &module_device, &module_code_size, &module_hash);
+            }
+            if (stage.pSpecializationInfo) {
+                EXYNOS_LOGI(
+                    "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
+                    "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
+                    "specializationMapEntries=%u specializationDataSize=%zu stagePNext=%s "
+                    "moduleTracked=%d moduleCodeSize=%zu moduleCodeHash=0x%016llx.",
+                    sequence_value,
+                    index,
+                    stage_index,
+                    static_cast<unsigned long long>(stage.stage),
+                    static_cast<unsigned long long>(stage.flags),
+                    reinterpret_cast<void*>(stage.module),
+                    bounded_graphics_pipeline_string(stage.pName).c_str(),
+                    stage.pSpecializationInfo->mapEntryCount,
+                    stage.pSpecializationInfo->dataSize,
+                    graphics_pipeline_pnext_s_types(stage.pNext).c_str(),
+                    module_tracked ? 1 : 0,
+                    module_code_size,
+                    static_cast<unsigned long long>(module_hash));
+            } else {
+                EXYNOS_LOGI(
+                    "vkCreateGraphicsPipelines wrapper: fingerprint-stage seq=%llu index=%u "
+                    "stageIndex=%u stage=0x%llx flags=0x%llx module=%p entryPoint=\"%s\" "
+                    "specialization=absent stagePNext=%s "
+                    "moduleTracked=%d moduleCodeSize=%zu moduleCodeHash=0x%016llx.",
+                    sequence_value,
+                    index,
+                    stage_index,
+                    static_cast<unsigned long long>(stage.stage),
+                    static_cast<unsigned long long>(stage.flags),
+                    reinterpret_cast<void*>(stage.module),
+                    bounded_graphics_pipeline_string(stage.pName).c_str(),
+                    graphics_pipeline_pnext_s_types(stage.pNext).c_str(),
+                    module_tracked ? 1 : 0,
+                    module_code_size,
+                    static_cast<unsigned long long>(module_hash));
+            }
         }
     }
 
@@ -681,6 +721,17 @@ static void log_graphics_pipeline_fingerprint(
     }
 }
 
+static uint64_t fnv1a_64_hash(const uint8_t* data, size_t length) {
+    constexpr uint64_t fnv_prime = 0x100000001b3ull;
+    constexpr uint64_t fnv_offset_basis = 0xcbf29ce484222325ull;
+    uint64_t hash = fnv_offset_basis;
+    for (size_t i = 0; i < length; ++i) {
+        hash ^= static_cast<uint64_t>(data[i]);
+        hash *= fnv_prime;
+    }
+    return hash;
+}
+
 #if defined(__GNUC__)
 #define EXYNOS_LAYER_EXPORT __attribute__((visibility("default")))
 #else
@@ -688,6 +739,163 @@ static void log_graphics_pipeline_fingerprint(
 #endif
 
 namespace {
+
+void* device_key(VkDevice device);
+
+static void store_shader_module_provenance(
+    VkDevice device,
+    void* module_handle,
+    size_t code_size,
+    uint64_t hash);
+
+static void erase_shader_module_provenance(void* module_handle);
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
+    VkDevice device,
+    const VkShaderModuleCreateInfo* pCreateInfo,
+    const VkAllocationCallbacks* pAllocator,
+    VkShaderModule* pShaderModule) {
+    EXYNOS_LOGI(
+        "vkCreateShaderModule wrapper: enter device=%p codeSize=%zu.",
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? pCreateInfo->codeSize : 0u);
+
+    DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
+    PFN_vkCreateShaderModule backend_create_shader_module = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
+        if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateShaderModule wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        dispatch = it->second;
+        backend_create_shader_module = dispatch.create_shader_module;
+        EXYNOS_LOGI(
+            "vkCreateShaderModule wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s createShaderModule=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source,
+            reinterpret_cast<void*>(backend_create_shader_module));
+    }
+
+    if (!backend_create_shader_module) {
+        EXYNOS_LOGW(
+            "vkCreateShaderModule wrapper: backend proc missing device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    VkResult result = backend_create_shader_module(
+        device, pCreateInfo, pAllocator, pShaderModule);
+
+    if (result == VK_SUCCESS && pShaderModule && *pShaderModule != VK_NULL_HANDLE &&
+        pCreateInfo && pCreateInfo->pCode) {
+        const uint8_t* code_bytes = reinterpret_cast<const uint8_t*>(pCreateInfo->pCode);
+        const size_t code_size = pCreateInfo->codeSize;
+        const uint64_t hash = fnv1a_64_hash(code_bytes, code_size);
+        EXYNOS_LOGI(
+            "vkCreateShaderModule wrapper: result=%d device=%p module=%p codeSize=%zu hash=0x%016llx.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(*pShaderModule),
+            code_size,
+            static_cast<unsigned long long>(hash));
+        store_shader_module_provenance(device, *pShaderModule, code_size, hash);
+    } else {
+        EXYNOS_LOGI(
+            "vkCreateShaderModule wrapper: result=%d device=%p module=%p.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            pShaderModule ? reinterpret_cast<void*>(*pShaderModule) : nullptr);
+    }
+
+    return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL layer_DestroyShaderModule(
+    VkDevice device,
+    VkShaderModule shaderModule,
+    const VkAllocationCallbacks* pAllocator) {
+    EXYNOS_LOGI(
+        "vkDestroyShaderModule wrapper: enter device=%p module=%p.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(shaderModule));
+
+    DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
+    PFN_vkDestroyShaderModule backend_destroy_shader_module = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> guard(g_lock);
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
+        if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkDestroyShaderModule wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
+            return;
+        }
+        dispatch = it->second;
+        backend_destroy_shader_module = dispatch.destroy_shader_module;
+    }
+
+    erase_shader_module_provenance(shaderModule);
+
+    if (backend_destroy_shader_module) {
+        backend_destroy_shader_module(device, shaderModule, pAllocator);
+    }
+
+    EXYNOS_LOGI(
+        "vkDestroyShaderModule wrapper: done device=%p module=%p.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(shaderModule));
+}
+
+static void store_shader_module_provenance(
+    VkDevice device,
+    void* module_handle,
+    size_t code_size,
+    uint64_t hash) {
+    if (!module_handle || code_size == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(g_shader_module_provenance_mutex);
+    ShaderModuleProvenance prov{};
+    prov.device = device;
+    prov.code_size = code_size;
+    prov.hash = hash;
+    g_shader_module_provenance[module_handle] = prov;
+}
+
+static void erase_shader_module_provenance(void* module_handle) {
+    if (!module_handle) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(g_shader_module_provenance_mutex);
+    g_shader_module_provenance.erase(module_handle);
+}
+
 const char* kLayerName = "VK_LAYER_VORTEK_XCLIPSE";
 const uint32_t kLayerImplVersion = 300u;
 constexpr uint32_t kDecodePushConstantsSize = sizeof(int32_t) * 8u;
@@ -5553,6 +5761,18 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyDevice(
         }
     }
 
+    {
+        std::lock_guard<std::mutex> guard(g_shader_module_provenance_mutex);
+        for (auto it = g_shader_module_provenance.begin();
+             it != g_shader_module_provenance.end();) {
+            if (it->second.device == device) {
+                it = g_shader_module_provenance.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     if (vma_runtime && vma_runtime->allocator != VK_NULL_HANDLE) {
         release_staging_allocations(vma_runtime.get(), &staging_allocations_to_release);
     } else {
@@ -8377,6 +8597,8 @@ extern "C" EXYNOS_LAYER_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDev
     if (std::strcmp(pName, "vkResetCommandBuffer") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_ResetCommandBuffer);
     if (std::strcmp(pName, "vkAllocateCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_AllocateCommandBuffers);
     if (std::strcmp(pName, "vkFreeCommandBuffers") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_FreeCommandBuffers);
+    if (std::strcmp(pName, "vkCreateShaderModule") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_CreateShaderModule);
+    if (std::strcmp(pName, "vkDestroyShaderModule") == 0) return reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyShaderModule);
     if (std::strcmp(pName, "vkCmdCopyImage") == 0 && intercept_copy_path) {
         return reinterpret_cast<PFN_vkVoidFunction>(layer_CmdCopyImage);
     }

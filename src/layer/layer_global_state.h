@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 
@@ -35,6 +36,13 @@ extern std::unordered_map<void*, std::shared_ptr<VmaRuntime>> g_vma_runtime;
 extern std::unordered_map<StorageViewKey, VkImageView, StorageViewKeyHash> g_storage_views;
 extern std::unordered_map<void*, DecodeImageState> g_decode_image_state;
 extern std::unordered_map<BcnSupportKey, bool, BcnSupportKeyHash> g_bcn_native_support_cache;
+struct ShaderModuleProvenance {
+    VkDevice device = VK_NULL_HANDLE;
+    size_t code_size = 0u;
+    uint64_t hash = 0ull;
+};
+extern std::unordered_map<void*, ShaderModuleProvenance> g_shader_module_provenance;
+extern std::mutex g_shader_module_provenance_mutex;
 
 extern std::atomic<bool> g_warned_missing_cmd_buffer_map;
 extern std::atomic<bool> g_warned_cmd_buffer_dispatch_fallback;
