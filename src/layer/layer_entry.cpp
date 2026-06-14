@@ -752,6 +752,20 @@ static void erase_shader_module_provenance(void* module_handle);
 
 static constexpr uint64_t kTargetVertexHash = 0xc4a3a2696f8cdea3ull;
 static constexpr uint64_t kTargetFragmentHash = 0x6fb4ffb06bb54b4dull;
+static constexpr uint64_t kComparatorFragmentHash = 0xb067299c0d2cc2c3ull;
+
+static const char* target_shader_filename(uint64_t hash) {
+    switch (hash) {
+    case kTargetVertexHash:
+        return "target_shader_c4a3a2696f8cdea3.spv";
+    case kTargetFragmentHash:
+        return "target_shader_6fb4ffb06bb54b4d.spv";
+    case kComparatorFragmentHash:
+        return "comparator_shader_b067299c0d2cc2c3.spv";
+    default:
+        return nullptr;
+    }
+}
 
 static std::string dirname_copy_local(const std::string& path);
 static std::string join_path_copy_local(const std::string& lhs, const std::string& rhs);
@@ -762,17 +776,14 @@ static void dump_target_shader_if_match(
     uint64_t hash) {
     static std::mutex dump_mutex;
     static std::unordered_set<uint64_t> written_hashes;
-    const bool is_target = (hash == kTargetVertexHash) || (hash == kTargetFragmentHash);
-    if (!is_target) {
+    const char* filename = target_shader_filename(hash);
+    if (!filename) {
         return;
     }
     std::lock_guard<std::mutex> guard(dump_mutex);
     if (written_hashes.count(hash) > 0) {
         return;
     }
-    const char* filename = hash == kTargetVertexHash
-                               ? "target_shader_c4a3a2696f8cdea3.spv"
-                               : "target_shader_6fb4ffb06bb54b4d.spv";
     const char* layer_path = nullptr;
 #if defined(__ANDROID__)
     Dl_info info{};
