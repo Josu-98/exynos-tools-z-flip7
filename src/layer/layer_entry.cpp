@@ -54,7 +54,7 @@
 #include "layer_temp_arena.h"
 #include "layer_vk_struct_clone.h"
 #include "layer_vk_struct_utils.h"
-#include "comparator_fragment_spv.inc"
+#include "target_fragment_no_int16_spv.inc"
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -753,7 +753,7 @@ static void erase_shader_module_provenance(void* module_handle);
 
 static constexpr uint64_t kTargetVertexHash = 0xc4a3a2696f8cdea3ull;
 static constexpr uint64_t kTargetFragmentHash = 0x6fb4ffb06bb54b4dull;
-static constexpr uint64_t kComparatorFragmentHash = 0xb067299c0d2cc2c3ull;
+static constexpr uint64_t kTransformedTargetFragmentHash = 0x5bb4aaa5d3f9207aull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -761,8 +761,8 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_c4a3a2696f8cdea3.spv";
     case kTargetFragmentHash:
         return "target_shader_6fb4ffb06bb54b4d.spv";
-    case kComparatorFragmentHash:
-        return "comparator_shader_b067299c0d2cc2c3.spv";
+    case kTransformedTargetFragmentHash:
+        return "target_shader_no_int16_6fb4ffb06bb54b4d.spv";
     default:
         return nullptr;
     }
@@ -900,9 +900,9 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
         const uint64_t original_hash = fnv1a_64_hash(original_code_bytes, original_code_size);
 
         if (original_hash == kTargetFragmentHash) {
-            const size_t replacement_word_count = exynostools_embedded_spirv::get_comparator_fragment_word_count();
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_target_fragment_no_int16_word_count();
             const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
-            const uint32_t* replacement_words = exynostools_embedded_spirv::get_comparator_fragment_words();
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_target_fragment_no_int16_words();
 
             VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
             replacement_create_info.pCode = replacement_words;
@@ -912,7 +912,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
                 "vkCreateShaderModule wrapper: substitute-target-fragment target=0x%016llx "
                 "replacement=0x%016llx originalBytes=%zu replacementBytes=%zu.",
                 static_cast<unsigned long long>(kTargetFragmentHash),
-                static_cast<unsigned long long>(kComparatorFragmentHash),
+                static_cast<unsigned long long>(kTransformedTargetFragmentHash),
                 original_code_size,
                 replacement_code_size);
 
