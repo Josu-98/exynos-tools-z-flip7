@@ -5550,6 +5550,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
         reinterpret_cast<void*>(device),
         reinterpret_cast<void*>(pipelineCache),
         createInfoCount);
+    static std::mutex create_graphics_pipelines_mutex;
 
     DeviceDispatch dispatch{};
     DeviceRuntime device_runtime{};
@@ -5598,6 +5599,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     }
 
     if (!pCreateInfos || createInfoCount == 0) {
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
+            "device=%p cache=%p count=%u.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(pipelineCache),
+            createInfoCount);
+        std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
+        EXYNOS_LOGI(
+            "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
+            "device=%p cache=%p count=%u.",
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(pipelineCache),
+            createInfoCount);
         VkResult result = dispatch.create_graphics_pipelines(
             device,
             pipelineCache,
@@ -5678,6 +5692,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             inspection_result.sanitized_empty_specialization_data_blocks);
     }
     const VkGraphicsPipelineCreateInfo* forwarded_create_infos = cloned_create_infos.data();
+    EXYNOS_LOGI(
+        "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
+        "device=%p cache=%p count=%u.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(pipelineCache),
+        createInfoCount);
+    std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
+    EXYNOS_LOGI(
+        "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
+        "device=%p cache=%p count=%u.",
+        reinterpret_cast<void*>(device),
+        reinterpret_cast<void*>(pipelineCache),
+        createInfoCount);
     VkResult result = dispatch.create_graphics_pipelines(
         device,
         pipelineCache,
