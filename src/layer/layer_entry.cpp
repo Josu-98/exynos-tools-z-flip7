@@ -750,6 +750,82 @@ static void store_shader_module_provenance(
 
 static void erase_shader_module_provenance(void* module_handle);
 
+static constexpr uint64_t kTargetVertexHash = 0xc4a3a2696f8cdea3ull;
+static constexpr uint64_t kTargetFragmentHash = 0x6fb4ffb06bb54b4dull;
+
+static std::string dirname_copy_local(const std::string& path);
+static std::string join_path_copy_local(const std::string& lhs, const std::string& rhs);
+
+static void dump_target_shader_if_match(
+    const uint8_t* pCode,
+    size_t codeSize,
+    uint64_t hash) {
+    static std::mutex dump_mutex;
+    static std::unordered_set<uint64_t> written_hashes;
+    const bool is_target = (hash == kTargetVertexHash) || (hash == kTargetFragmentHash);
+    if (!is_target) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(dump_mutex);
+    if (written_hashes.count(hash) > 0) {
+        return;
+    }
+    const char* filename = hash == kTargetVertexHash
+                               ? "target_shader_c4a3a2696f8cdea3.spv"
+                               : "target_shader_6fb4ffb06bb54b4d.spv";
+    const char* layer_path = nullptr;
+#if defined(__ANDROID__)
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&dump_target_shader_if_match), &info) != 0 && info.dli_fname) {
+        layer_path = info.dli_fname;
+    }
+#endif
+    if (!layer_path) {
+        EXYNOS_LOGW(
+            "vkCreateShaderModule wrapper: dump_target_shader path_fail hash=0x%016llx "
+            "bytes=%zu path=<unresolved>.",
+            static_cast<unsigned long long>(hash),
+            codeSize);
+        return;
+    }
+    const std::string output_dir = dirname_copy_local(layer_path);
+    if (output_dir.empty()) {
+        EXYNOS_LOGW(
+            "vkCreateShaderModule wrapper: dump_target_shader path_fail hash=0x%016llx "
+            "bytes=%zu path=%s.",
+            static_cast<unsigned long long>(hash),
+            codeSize,
+            layer_path);
+        return;
+    }
+    const std::string full_path = join_path_copy_local(output_dir, filename);
+    std::ofstream ofs(full_path, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) {
+        EXYNOS_LOGW(
+            "vkCreateShaderModule wrapper: dump_target_shader write_open_fail hash=0x%016llx "
+            "bytes=%zu path=%s.",
+            static_cast<unsigned long long>(hash),
+            codeSize,
+            full_path.c_str());
+        return;
+    }
+    ofs.write(reinterpret_cast<const char*>(pCode), static_cast<std::streamsize>(codeSize));
+    bool stream_ok = ofs.good();
+    ofs.close();
+    if (!stream_ok || !ofs.good()) {
+        EXYNOS_LOGW("vkCreateShaderModule wrapper: dump_target_shader write_fail hash=0x%016llx bytes=%zu path=%s.",
+            static_cast<unsigned long long>(hash),
+            codeSize,
+            full_path.c_str());
+        return;
+    }
+    written_hashes.insert(hash);
+    EXYNOS_LOGI("vkCreateShaderModule wrapper: dump_target_shader_success hash=0x%016llx bytes=%zu path=%s.",
+        static_cast<unsigned long long>(hash),
+        codeSize,
+        full_path.c_str());
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
     VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
@@ -815,6 +891,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             reinterpret_cast<void*>(*pShaderModule),
             code_size,
             static_cast<unsigned long long>(hash));
+        dump_target_shader_if_match(code_bytes, code_size, hash);
         store_shader_module_provenance(device, *pShaderModule, code_size, hash);
     } else {
         EXYNOS_LOGI(
