@@ -772,6 +772,8 @@ static constexpr uint64_t kPipeline1449FragmentLightingBlendHash = 0xa28f6d07875
 static constexpr uint64_t kPipeline1449FragmentFinalColorHash = 0xf9a2f23acafd083aull;
 static constexpr uint64_t kRuntimePipeline764VertexHash = 0xcafe698479063a95ull;
 static constexpr uint64_t kRuntimePipeline764FragmentHash = 0x9efcc6d9747d706eull;
+static constexpr uint64_t kRuntimePipeline2297VertexHash = 0xa4219927c50bfbb2ull;
+static constexpr uint64_t kRuntimePipeline2297FragmentHash = 0xa83427814446c3bdull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -803,6 +805,10 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_cafe698479063a95.spv";
     case kRuntimePipeline764FragmentHash:
         return "target_shader_9efcc6d9747d706e.spv";
+    case kRuntimePipeline2297VertexHash:
+        return "target_shader_a4219927c50bfbb2.spv";
+    case kRuntimePipeline2297FragmentHash:
+        return "target_shader_a83427814446c3bd.spv";
     default:
         return nullptr;
     }
