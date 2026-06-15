@@ -58,6 +58,7 @@
 #include "runtime_fragment_kill_spv.inc"
 #include "runtime_fragment_constant_spv.inc"
 #include "runtime_fragment_prefix_spv.inc"
+#include "runtime_fragment_alpha_prefix_spv.inc"
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -762,6 +763,7 @@ static constexpr uint64_t kPipeline1449FragmentHash = 0xff30417d290704ccull;
 static constexpr uint64_t kPipeline1449FragmentKillHash = 0x91ed3d6b428c42beull;
 static constexpr uint64_t kPipeline1449FragmentConstantHash = 0x666b696183fb5cabull;
 static constexpr uint64_t kPipeline1449FragmentPrefixHash = 0x49b5469111145a79ull;
+static constexpr uint64_t kPipeline1449FragmentAlphaPrefixHash = 0xf5bcc6dd368e37caull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -781,6 +783,8 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_constant_ff30417d290704cc.spv";
     case kPipeline1449FragmentPrefixHash:
         return "target_shader_prefix_ff30417d290704cc.spv";
+    case kPipeline1449FragmentAlphaPrefixHash:
+        return "target_shader_alphaprefix_f5bcc6dd368e37ca.spv";
     default:
         return nullptr;
     }
@@ -941,9 +945,9 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             provenance_code_size = original_code_size;
             provenance_hash = kTargetFragmentHash;
         } else if (original_hash == kPipeline1449FragmentHash) {
-            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_prefix_word_count();
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_alpha_prefix_word_count();
             const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
-            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_prefix_words();
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_alpha_prefix_words();
 
             VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
             replacement_create_info.pCode = replacement_words;
