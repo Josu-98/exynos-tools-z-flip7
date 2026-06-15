@@ -57,6 +57,7 @@
 #include "target_fragment_no_int16_spv.inc"
 #include "runtime_fragment_kill_spv.inc"
 #include "runtime_fragment_constant_spv.inc"
+#include "runtime_fragment_prefix_spv.inc"
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -760,6 +761,7 @@ static constexpr uint64_t kPipeline1449VertexHash = 0x5ad66053e636467aull;
 static constexpr uint64_t kPipeline1449FragmentHash = 0xff30417d290704ccull;
 static constexpr uint64_t kPipeline1449FragmentKillHash = 0x91ed3d6b428c42beull;
 static constexpr uint64_t kPipeline1449FragmentConstantHash = 0x666b696183fb5cabull;
+static constexpr uint64_t kPipeline1449FragmentPrefixHash = 0x49b5469111145a79ull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -777,6 +779,8 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_kill_ff30417d290704cc.spv";
     case kPipeline1449FragmentConstantHash:
         return "target_shader_constant_ff30417d290704cc.spv";
+    case kPipeline1449FragmentPrefixHash:
+        return "target_shader_prefix_ff30417d290704cc.spv";
     default:
         return nullptr;
     }
@@ -937,9 +941,9 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             provenance_code_size = original_code_size;
             provenance_hash = kTargetFragmentHash;
         } else if (original_hash == kPipeline1449FragmentHash) {
-            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_constant_word_count();
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_prefix_word_count();
             const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
-            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_constant_words();
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_prefix_words();
 
             VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
             replacement_create_info.pCode = replacement_words;
@@ -949,7 +953,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
                 "vkCreateShaderModule wrapper: substitute-pipeline1449-fragment target=0x%016llx "
                 "replacement=0x%016llx originalBytes=%zu replacementBytes=%zu.",
                 static_cast<unsigned long long>(kPipeline1449FragmentHash),
-                static_cast<unsigned long long>(kPipeline1449FragmentConstantHash),
+                static_cast<unsigned long long>(kPipeline1449FragmentPrefixHash),
                 original_code_size,
                 replacement_code_size);
 
