@@ -6649,17 +6649,46 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
     const VkImageViewCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkImageView* pView) {
+    EXYNOS_LOGI(
+        "vkCreateImageView wrapper: enter device=%p format=%d image=%p.",
+        reinterpret_cast<void*>(device),
+        pCreateInfo ? static_cast<int>(pCreateInfo->format) : -1,
+        pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE ? reinterpret_cast<void*>(pCreateInfo->image) : nullptr);
+
     DeviceDispatch dispatch{};
+    void* dev_raw_key = device_key(device);
+    void* dev_dispatch_key = dispatch_key(device);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_device_dispatch.find(dispatch_key(device));
+        auto it = g_device_dispatch.find(dev_raw_key);
+        const char* dispatch_source = "raw-device";
+        if (it == g_device_dispatch.end() && dev_dispatch_key != dev_raw_key) {
+            it = g_device_dispatch.find(dev_dispatch_key);
+            dispatch_source = "dispatch-key";
+        }
         if (it == g_device_dispatch.end()) {
+            EXYNOS_LOGW(
+                "vkCreateImageView wrapper: lookup miss device=%p rawKey=%p dispatchKey=%p.",
+                reinterpret_cast<void*>(device),
+                dev_raw_key,
+                dev_dispatch_key);
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
+        EXYNOS_LOGI(
+            "vkCreateImageView wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            dispatch_source);
     }
 
     if (!dispatch.create_image_view) {
+        EXYNOS_LOGW(
+            "vkCreateImageView wrapper: backend proc missing device=%p rawKey=%p dispatchKey=%p.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key);
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
@@ -6673,6 +6702,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
             g_lock,
             g_virtual_images,
             &virtualized_view_result)) {
+        EXYNOS_LOGI(
+            "vkCreateImageView wrapper: virtualized result=%d device=%p view=%p.",
+            static_cast<int>(virtualized_view_result),
+            reinterpret_cast<void*>(device),
+            virtualized_view_result == VK_SUCCESS && pView
+                ? reinterpret_cast<void*>(*pView)
+                : nullptr);
         return virtualized_view_result;
     }
 
@@ -6715,7 +6751,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
         }
     }
 
-    return dispatch.create_image_view(device, create_info_for_driver, pAllocator, pView);
+    VkResult result =
+        dispatch.create_image_view(device, create_info_for_driver, pAllocator, pView);
+    EXYNOS_LOGI(
+        "vkCreateImageView wrapper: result=%d device=%p view=%p patched=%u.",
+        static_cast<int>(result),
+        reinterpret_cast<void*>(device),
+        result == VK_SUCCESS && pView ? reinterpret_cast<void*>(*pView) : nullptr,
+        create_info_for_driver != pCreateInfo ? 1u : 0u);
+    return result;
 }
 
 VKAPI_ATTR void VKAPI_CALL layer_CmdClearDepthStencilImage(
