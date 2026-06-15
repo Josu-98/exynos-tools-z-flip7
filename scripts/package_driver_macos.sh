@@ -6,6 +6,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$repo_root/scripts/env_android_macos.sh"
 
 release_name="${1:-Vortek_Xclipse_ZFlip7_dev}"
+display_version="${2:-dev}"
 dist_dir="$repo_root/dist"
 release_dir="$dist_dir/$release_name"
 zip_path="$dist_dir/$release_name.zip"
@@ -22,15 +23,15 @@ fi
 rm -rf "$release_dir" "$zip_path"
 mkdir -p "$release_dir"
 
-cat > "$release_dir/meta.json" <<'JSON'
+cat > "$release_dir/meta.json" <<JSON
 {
   "schemaVersion": 1,
-  "name": "Vortek Xclipse Z Flip7",
+  "name": "Vortek Xclipse Z Flip7 ${display_version}",
   "description": "Samsung Xclipse standalone Vulkan shim with Vortek pipeline and compatibility hooks.",
   "author": "Vortek / ExynosTools",
-  "packageVersion": "0.2-standalone-shim",
+  "packageVersion": "${display_version}",
   "vendor": "SAMSUNG",
-  "driverVersion": "Vortek Xclipse shim over Samsung Vulkan",
+  "driverVersion": "Vortek Xclipse ${display_version} shim over Samsung Vulkan",
   "minApi": 35,
   "libraryName": "libVortekXclipseHal.so",
   "layerLibrary": "libVkLayer_VortekXclipse.so"
