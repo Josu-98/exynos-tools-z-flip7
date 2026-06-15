@@ -61,6 +61,7 @@
 #include "runtime_fragment_alpha_prefix_spv.inc"
 #include "runtime_fragment_environment_sample_spv.inc"
 #include "runtime_fragment_lighting_blend_spv.inc"
+#include "runtime_fragment_final_color_spv.inc"
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -768,6 +769,7 @@ static constexpr uint64_t kPipeline1449FragmentPrefixHash = 0x49b5469111145a79ul
 static constexpr uint64_t kPipeline1449FragmentAlphaPrefixHash = 0xf5bcc6dd368e37caull;
 static constexpr uint64_t kPipeline1449FragmentEnvironmentSampleHash = 0x38ccb5378bfc8b82ull;
 static constexpr uint64_t kPipeline1449FragmentLightingBlendHash = 0xa28f6d07875517e8ull;
+static constexpr uint64_t kPipeline1449FragmentFinalColorHash = 0xf9a2f23acafd083aull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -793,6 +795,8 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_environment_sample_38ccb5378bfc8b82.spv";
     case kPipeline1449FragmentLightingBlendHash:
         return "target_shader_lighting_blend_a28f6d07875517e8.spv";
+    case kPipeline1449FragmentFinalColorHash:
+        return "target_shader_final_color_f9a2f23acafd083a.spv";
     default:
         return nullptr;
     }
@@ -953,9 +957,9 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             provenance_code_size = original_code_size;
             provenance_hash = kTargetFragmentHash;
         } else if (original_hash == kPipeline1449FragmentHash) {
-            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_lighting_blend_word_count();
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_final_color_word_count();
             const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
-            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_lighting_blend_words();
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_final_color_words();
 
             VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
             replacement_create_info.pCode = replacement_words;
@@ -965,7 +969,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
                 "vkCreateShaderModule wrapper: substitute-pipeline1449-fragment target=0x%016llx "
                 "replacement=0x%016llx originalBytes=%zu replacementBytes=%zu.",
                 static_cast<unsigned long long>(kPipeline1449FragmentHash),
-                static_cast<unsigned long long>(kPipeline1449FragmentLightingBlendHash),
+                static_cast<unsigned long long>(kPipeline1449FragmentFinalColorHash),
                 original_code_size,
                 replacement_code_size);
 
