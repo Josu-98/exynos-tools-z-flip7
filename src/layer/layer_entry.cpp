@@ -754,6 +754,8 @@ static void erase_shader_module_provenance(void* module_handle);
 static constexpr uint64_t kTargetVertexHash = 0xc4a3a2696f8cdea3ull;
 static constexpr uint64_t kTargetFragmentHash = 0x6fb4ffb06bb54b4dull;
 static constexpr uint64_t kTransformedTargetFragmentHash = 0x5bb4aaa5d3f9207aull;
+static constexpr uint64_t kPipeline1449VertexHash = 0x5ad66053e636467aull;
+static constexpr uint64_t kPipeline1449FragmentHash = 0xff30417d290704ccull;
 
 static const char* target_shader_filename(uint64_t hash) {
     switch (hash) {
@@ -763,6 +765,10 @@ static const char* target_shader_filename(uint64_t hash) {
         return "target_shader_6fb4ffb06bb54b4d.spv";
     case kTransformedTargetFragmentHash:
         return "target_shader_no_int16_6fb4ffb06bb54b4d.spv";
+    case kPipeline1449VertexHash:
+        return "target_shader_5ad66053e636467a.spv";
+    case kPipeline1449FragmentHash:
+        return "target_shader_ff30417d290704cc.spv";
     default:
         return nullptr;
     }
