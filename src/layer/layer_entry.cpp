@@ -1014,6 +1014,29 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             substitution_applied = true;
             provenance_code_size = original_code_size;
             provenance_hash = kRuntimePipeline764FragmentHash;
+        } else if (original_hash == kRuntimePipeline2297FragmentHash) {
+            const size_t replacement_word_count = exynostools_embedded_spirv::get_runtime_fragment_constant_word_count();
+            const size_t replacement_code_size = replacement_word_count * sizeof(uint32_t);
+            const uint32_t* replacement_words = exynostools_embedded_spirv::get_runtime_fragment_constant_words();
+
+            VkShaderModuleCreateInfo replacement_create_info = *pCreateInfo;
+            replacement_create_info.pCode = replacement_words;
+            replacement_create_info.codeSize = replacement_code_size;
+
+            EXYNOS_LOGI(
+                "vkCreateShaderModule wrapper: substitute-runtime-pipeline1875-fragment target=0x%016llx "
+                "replacement=0x%016llx originalBytes=%zu replacementBytes=%zu.",
+                static_cast<unsigned long long>(kRuntimePipeline2297FragmentHash),
+                static_cast<unsigned long long>(kPipeline1449FragmentConstantHash),
+                original_code_size,
+                replacement_code_size);
+
+            dump_target_shader_if_match(original_code_bytes, original_code_size, original_hash);
+            result = backend_create_shader_module(
+                device, &replacement_create_info, pAllocator, &module_handle);
+            substitution_applied = true;
+            provenance_code_size = original_code_size;
+            provenance_hash = kRuntimePipeline2297FragmentHash;
         }
     }
 
