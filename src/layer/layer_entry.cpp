@@ -6764,12 +6764,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
     const VkImageViewCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkImageView* pView) {
-    EXYNOS_LOGI(
-        "vkCreateImageView wrapper: enter device=%p format=%d image=%p.",
-        reinterpret_cast<void*>(device),
-        pCreateInfo ? static_cast<int>(pCreateInfo->format) : -1,
-        pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE ? reinterpret_cast<void*>(pCreateInfo->image) : nullptr);
-
     DeviceDispatch dispatch{};
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
@@ -6790,12 +6784,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
-        EXYNOS_LOGI(
-            "vkCreateImageView wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s.",
-            reinterpret_cast<void*>(device),
-            dev_raw_key,
-            dev_dispatch_key,
-            dispatch_source);
     }
 
     if (!dispatch.create_image_view) {
@@ -6868,12 +6856,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
 
     VkResult result =
         dispatch.create_image_view(device, create_info_for_driver, pAllocator, pView);
-    EXYNOS_LOGI(
-        "vkCreateImageView wrapper: result=%d device=%p view=%p patched=%u.",
-        static_cast<int>(result),
-        reinterpret_cast<void*>(device),
-        result == VK_SUCCESS && pView ? reinterpret_cast<void*>(*pView) : nullptr,
-        create_info_for_driver != pCreateInfo ? 1u : 0u);
     return result;
 }
 
@@ -7245,19 +7227,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_ResetCommandPool(
 VKAPI_ATTR VkResult VKAPI_CALL layer_BeginCommandBuffer(
     VkCommandBuffer commandBuffer,
     const VkCommandBufferBeginInfo* pBeginInfo) {
-    VkResult result = handle_begin_command_buffer(
+    return handle_begin_command_buffer(
         make_command_buffer_dispatch_context(),
         [](VkDevice device, VkCommandBuffer command_buffer, const DeviceDispatch& dispatch) {
             release_command_buffer_resources(device, command_buffer, dispatch);
         },
         commandBuffer,
         pBeginInfo);
-    EXYNOS_LOGI(
-        "vkBeginCommandBuffer startup diagnostic: result=%d commandBuffer=%p flags=0x%x.",
-        static_cast<int>(result),
-        reinterpret_cast<void*>(commandBuffer),
-        pBeginInfo ? static_cast<unsigned>(pBeginInfo->flags) : 0u);
-    return result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL layer_ResetCommandBuffer(

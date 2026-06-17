@@ -210,7 +210,7 @@ void destroy_recycled_gpu_benchmark_query_pools(
 
 void maybe_log_decode_stats() {
     uint64_t sample = g_decode_stats_log_gate.fetch_add(1) + 1;
-    if ((sample % 256u) != 0u) {
+    if ((sample % 4096u) != 0u) {
         return;
     }
     EXYNOS_LOGI(

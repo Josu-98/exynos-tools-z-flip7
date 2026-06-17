@@ -199,14 +199,6 @@ bool get_command_buffer_device_mapping(
         if (raw_it != command_buffer_raw_to_key().end()) {
             command_buffer_key = raw_it->second;
             device_it = command_buffer_to_device().find(command_buffer_key);
-            EXYNOS_LOGI(
-                "Command buffer ownership: raw alias lookup raw=%p beginKey=%p aliasKey=%p aliasHasDevice=%d rawAliases=%zu trackedBuffers=%zu.",
-                command_buffer_raw,
-                original_command_buffer_key,
-                command_buffer_key,
-                device_it != command_buffer_to_device().end() ? 1 : 0,
-                command_buffer_raw_to_key().size(),
-                command_buffer_to_device().size());
         } else {
             EXYNOS_LOGW(
                 "Command buffer ownership: lookup miss raw=%p beginKey=%p rawAlias=absent rawAliases=%zu trackedBuffers=%zu.",
@@ -232,12 +224,5 @@ bool get_command_buffer_device_mapping(
     if (handle_it != command_buffer_device_handle().end()) {
         *out_device = handle_it->second;
     }
-    EXYNOS_LOGI(
-        "Command buffer ownership: lookup hit raw=%p beginKey=%p resolvedKey=%p deviceKey=%p deviceRaw=%p.",
-        command_buffer_raw,
-        original_command_buffer_key,
-        command_buffer_key,
-        *out_device_key,
-        reinterpret_cast<void*>(*out_device));
     return true;
 }
