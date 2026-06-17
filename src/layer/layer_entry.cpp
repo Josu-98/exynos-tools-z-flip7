@@ -889,11 +889,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkShaderModule* pShaderModule) {
-    EXYNOS_LOGI(
-        "vkCreateShaderModule wrapper: enter device=%p codeSize=%zu.",
-        reinterpret_cast<void*>(device),
-        pCreateInfo ? pCreateInfo->codeSize : 0u);
-
     DeviceDispatch dispatch{};
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
@@ -916,13 +911,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
         }
         dispatch = it->second;
         backend_create_shader_module = dispatch.create_shader_module;
-        EXYNOS_LOGI(
-            "vkCreateShaderModule wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s createShaderModule=%p.",
-            reinterpret_cast<void*>(device),
-            dev_raw_key,
-            dev_dispatch_key,
-            dispatch_source,
-            reinterpret_cast<void*>(backend_create_shader_module));
     }
 
     if (!backend_create_shader_module) {
@@ -1064,19 +1052,12 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(
             const uint8_t* code_bytes = reinterpret_cast<const uint8_t*>(pCreateInfo->pCode);
             const size_t code_size = pCreateInfo->codeSize;
             const uint64_t hash = fnv1a_64_hash(code_bytes, code_size);
-            EXYNOS_LOGI(
-                "vkCreateShaderModule wrapper: result=%d device=%p module=%p codeSize=%zu hash=0x%016llx.",
-                static_cast<int>(result),
-                reinterpret_cast<void*>(device),
-                reinterpret_cast<void*>(module_handle),
-                code_size,
-                static_cast<unsigned long long>(hash));
             dump_target_shader_if_match(code_bytes, code_size, hash);
             store_shader_module_provenance(device, module_handle, code_size, hash);
         }
     } else {
-        EXYNOS_LOGI(
-            "vkCreateShaderModule wrapper: result=%d device=%p module=%p.",
+        EXYNOS_LOGW(
+            "vkCreateShaderModule wrapper: backend result=%d device=%p module=%p.",
             static_cast<int>(result),
             reinterpret_cast<void*>(device),
             module_handle ? reinterpret_cast<void*>(module_handle) : nullptr);
@@ -1089,11 +1070,6 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyShaderModule(
     VkDevice device,
     VkShaderModule shaderModule,
     const VkAllocationCallbacks* pAllocator) {
-    EXYNOS_LOGI(
-        "vkDestroyShaderModule wrapper: enter device=%p module=%p.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(shaderModule));
-
     DeviceDispatch dispatch{};
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
@@ -1123,11 +1099,6 @@ VKAPI_ATTR void VKAPI_CALL layer_DestroyShaderModule(
     if (backend_destroy_shader_module) {
         backend_destroy_shader_module(device, shaderModule, pAllocator);
     }
-
-    EXYNOS_LOGI(
-        "vkDestroyShaderModule wrapper: done device=%p module=%p.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(shaderModule));
 }
 
 static void store_shader_module_provenance(
@@ -4201,11 +4172,6 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2KHR(
     }
     if (memory_props2) {
         memory_props2(physicalDevice, pMemoryProperties);
-        EXYNOS_LOGI(
-            "vkGetPhysicalDeviceMemoryProperties2: physical=%p heaps=%u types=%u.",
-            reinterpret_cast<void*>(physicalDevice),
-            pMemoryProperties->memoryProperties.memoryHeapCount,
-            pMemoryProperties->memoryProperties.memoryTypeCount);
     } else {
         EXYNOS_LOGW(
             "vkGetPhysicalDeviceMemoryProperties2: backend proc missing physical=%p.",
@@ -6059,13 +6025,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(
     VkBuffer buffer,
     VkDeviceMemory memory,
     VkDeviceSize memoryOffset) {
-    EXYNOS_LOGI(
-        "vkBindBufferMemory wrapper: enter device=%p buffer=%p memory=%p offset=%llu.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(buffer),
-        reinterpret_cast<void*>(memory),
-        static_cast<unsigned long long>(memoryOffset));
-
     DeviceDispatch dispatch{};
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
@@ -6086,13 +6045,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
-        EXYNOS_LOGI(
-            "vkBindBufferMemory wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s bindBufferMemory=%p.",
-            reinterpret_cast<void*>(device),
-            dev_raw_key,
-            dev_dispatch_key,
-            dispatch_source,
-            reinterpret_cast<void*>(dispatch.bind_buffer_memory));
     }
 
     if (!dispatch.bind_buffer_memory) {
@@ -6104,21 +6056,16 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    EXYNOS_LOGI(
-        "vkBindBufferMemory wrapper: pre-dispatch device=%p buffer=%p memory=%p offset=%llu.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(buffer),
-        reinterpret_cast<void*>(memory),
-        static_cast<unsigned long long>(memoryOffset));
-
     VkResult result = dispatch.bind_buffer_memory(device, buffer, memory, memoryOffset);
-    EXYNOS_LOGI(
-        "vkBindBufferMemory wrapper: result=%d device=%p buffer=%p memory=%p offset=%llu.",
-        static_cast<int>(result),
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(buffer),
-        reinterpret_cast<void*>(memory),
-        static_cast<unsigned long long>(memoryOffset));
+    if (result != VK_SUCCESS) {
+        EXYNOS_LOGW(
+            "vkBindBufferMemory wrapper: backend result=%d device=%p buffer=%p memory=%p offset=%llu.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(buffer),
+            reinterpret_cast<void*>(memory),
+            static_cast<unsigned long long>(memoryOffset));
+    }
     if (result == VK_SUCCESS && buffer != VK_NULL_HANDLE) {
         std::lock_guard<std::shared_mutex> guard(g_lock);
         g_buffer_bindings[dispatch_key(buffer)] = TrackedBufferBinding{device, memory, memoryOffset};
@@ -6290,12 +6237,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     static std::atomic<uint64_t> g_graphics_pipeline_sequence{0};
     const uint64_t sequence = static_cast<uint64_t>(
         g_graphics_pipeline_sequence.fetch_add(1, std::memory_order_relaxed) + 1);
-    EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: enter device=%p cache=%p count=%u seq=%llu.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(pipelineCache),
-        createInfoCount,
-        static_cast<unsigned long long>(sequence));
     static std::mutex create_graphics_pipelines_mutex;
 
     DeviceDispatch dispatch{};
@@ -6322,15 +6263,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             return VK_ERROR_INITIALIZATION_FAILED;
         }
         dispatch = it->second;
-        EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: lookup hit device=%p rawKey=%p "
-            "dispatchKey=%p source=%s createGraphicsPipelines=%p seq=%llu.",
-            reinterpret_cast<void*>(device),
-            dev_raw_key,
-            dev_dispatch_key,
-            dispatch_source,
-            reinterpret_cast<void*>(dispatch.create_graphics_pipelines),
-            static_cast<unsigned long long>(sequence));
 
         auto it_runtime = g_device_runtime.find(dev_raw_key);
         if (it_runtime == g_device_runtime.end() && dev_dispatch_key != dev_raw_key) {
@@ -6343,28 +6275,18 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
     }
 
     if (!dispatch.create_graphics_pipelines) {
+        EXYNOS_LOGW(
+            "vkCreateGraphicsPipelines wrapper: backend proc missing device=%p rawKey=%p "
+            "dispatchKey=%p seq=%llu.",
+            reinterpret_cast<void*>(device),
+            dev_raw_key,
+            dev_dispatch_key,
+            static_cast<unsigned long long>(sequence));
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
     if (!pCreateInfos || createInfoCount == 0) {
-        EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
-            "device=%p cache=%p count=%u seq=%llu.",
-            reinterpret_cast<void*>(device),
-            reinterpret_cast<void*>(pipelineCache),
-            createInfoCount,
-            static_cast<unsigned long long>(sequence));
         std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
-        EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
-            "device=%p cache=%p count=%u seq=%llu.",
-            reinterpret_cast<void*>(device),
-            reinterpret_cast<void*>(pipelineCache),
-            createInfoCount,
-            static_cast<unsigned long long>(sequence));
-        EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: fingerprint skipped seq=%llu count=0 reason=no-create-info.",
-            static_cast<unsigned long long>(sequence));
         VkResult result = dispatch.create_graphics_pipelines(
             device,
             pipelineCache,
@@ -6372,15 +6294,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             pCreateInfos,
             pAllocator,
             pPipelines);
-        EXYNOS_LOGI(
-            "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p seq=%llu.",
-            static_cast<int>(result),
-            reinterpret_cast<void*>(device),
-            createInfoCount,
-            result == VK_SUCCESS && pPipelines
-                ? reinterpret_cast<void*>(pPipelines[0])
-                : nullptr,
-            static_cast<unsigned long long>(sequence));
+        if (result != VK_SUCCESS) {
+            EXYNOS_LOGW(
+                "vkCreateGraphicsPipelines wrapper: backend result=%d device=%p count=%u first=%p seq=%llu.",
+                static_cast<int>(result),
+                reinterpret_cast<void*>(device),
+                createInfoCount,
+                pPipelines ? reinterpret_cast<void*>(pPipelines[0]) : nullptr,
+                static_cast<unsigned long long>(sequence));
+        }
         return result;
     }
 
@@ -6446,24 +6368,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             inspection_result.sanitized_empty_specialization_data_blocks);
     }
     const VkGraphicsPipelineCreateInfo* forwarded_create_infos = cloned_create_infos.data();
-    EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: waiting for backend serialization "
-        "device=%p cache=%p count=%u seq=%llu.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(pipelineCache),
-        createInfoCount,
-        static_cast<unsigned long long>(sequence));
     std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
-    EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: acquired backend serialization "
-        "device=%p cache=%p count=%u seq=%llu.",
-        reinterpret_cast<void*>(device),
-        reinterpret_cast<void*>(pipelineCache),
-        createInfoCount,
-        static_cast<unsigned long long>(sequence));
-    for (uint32_t i = 0; i < createInfoCount; ++i) {
-        log_graphics_pipeline_fingerprint(sequence, i, forwarded_create_infos[i]);
-    }
     VkResult result = dispatch.create_graphics_pipelines(
         device,
         pipelineCache,
@@ -6471,15 +6376,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
         forwarded_create_infos ? forwarded_create_infos : pCreateInfos,
         pAllocator,
         pPipelines);
-    EXYNOS_LOGI(
-        "vkCreateGraphicsPipelines wrapper: result=%d device=%p count=%u first=%p seq=%llu.",
-        static_cast<int>(result),
-        reinterpret_cast<void*>(device),
-        createInfoCount,
-        result == VK_SUCCESS && pPipelines
-            ? reinterpret_cast<void*>(pPipelines[0])
-            : nullptr,
-        static_cast<unsigned long long>(sequence));
+    if (result != VK_SUCCESS) {
+        EXYNOS_LOGW(
+            "vkCreateGraphicsPipelines wrapper: backend result=%d device=%p count=%u first=%p seq=%llu.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            createInfoCount,
+            pPipelines ? reinterpret_cast<void*>(pPipelines[0]) : nullptr,
+            static_cast<unsigned long long>(sequence));
+    }
     return result;
 }
 
