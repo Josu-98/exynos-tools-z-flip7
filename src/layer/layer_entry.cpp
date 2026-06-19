@@ -1906,6 +1906,11 @@ bool compute_virtual_bc_feature_enabled(
 bool should_advertise_virtual_bc_feature(
     VkPhysicalDevice physicalDevice,
     const InstanceDispatch& dispatch) {
+    // ponytail: V19 proved virtual BC advertisement is too broad; keep BC virtualization opt-in by format query only.
+    (void)physicalDevice;
+    (void)dispatch;
+    return false;
+#if 0
     if (physicalDevice == VK_NULL_HANDLE) {
         return false;
     }
@@ -1929,6 +1934,7 @@ bool should_advertise_virtual_bc_feature(
         }
     }
     return advertise;
+#endif
 }
 
 void virtualize_physical_device_features_if_needed(
