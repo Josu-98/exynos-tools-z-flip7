@@ -1270,6 +1270,24 @@ void record_virtualized_bcn_format(VkFormat format) {
     }
 }
 
+bool should_force_mutable_for_color_reinterpret(const VkImageCreateInfo* info) {
+    if (!info || info->imageType != VK_IMAGE_TYPE_2D) {
+        return false;
+    }
+    if ((info->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0 ||
+        (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0) {
+        return false;
+    }
+    switch (info->format) {
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+            return true;
+        default:
+            return false;
+    }
+}
+
 struct VmaRuntimeInitInputs {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
@@ -6758,12 +6776,18 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         }
     }
 
+    vku::safe_VkImageCreateInfo patched_mutable_info;
     vku::safe_VkImageCreateInfo patched_depth_info;
     const VkImageCreateInfo* create_info_for_driver = pCreateInfo;
     bool depth_reduced = false;
     VkFormat original_depth_format = VK_FORMAT_UNDEFINED;
     VkFormat reduced_depth_format = VK_FORMAT_UNDEFINED;
     LayerSettingsSnapshot settings = snapshot_layer_settings();
+    if (should_force_mutable_for_color_reinterpret(pCreateInfo)) {
+        patched_mutable_info = clone_image_create_info(pCreateInfo);
+        patched_mutable_info.ptr()->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        create_info_for_driver = patched_mutable_info.ptr();
+    }
     if (pCreateInfo &&
         has_instance_dispatch &&
         (pCreateInfo->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0 &&
