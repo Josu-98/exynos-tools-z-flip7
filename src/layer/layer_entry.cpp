@@ -5024,6 +5024,35 @@ void warn_b10g11r11_3d_query_rejected_once(const char* api_name, const VkPhysica
     }
 }
 
+void log_b10g11r11_3d_create_decision_once(
+    const VkImageCreateInfo* info,
+    VkPhysicalDevice physical_device,
+    bool phys_is_xclipse,
+    const char* phys_lookup_source) {
+    static std::atomic<bool> logged{false};
+    if (logged.exchange(true)) {
+        return;
+    }
+    const bool phys_null = (physical_device == VK_NULL_HANDLE);
+    EXYNOS_LOGW(
+        "B10G11R11 3D vkCreateImage decision: physicalDevice=%p null=%d "
+        "is_xclipse=%d physLookup=%s format=%d type=%d extent=%ux%ux%u "
+        "usage=0x%x flags=0x%x (rejection requires non-null physicalDevice, "
+        "is_xclipse true, and usage mask match against SAMPLED|STORAGE|"
+        "COLOR_ATTACHMENT|TRANSFER_DST|TRANSFER_SRC).",
+        reinterpret_cast<void*>(physical_device),
+        phys_null ? 1 : 0,
+        phys_is_xclipse ? 1 : 0,
+        phys_lookup_source ? phys_lookup_source : "none",
+        info ? static_cast<int>(info->format) : 0,
+        info ? static_cast<int>(info->imageType) : 0,
+        info ? info->extent.width : 0,
+        info ? info->extent.height : 0,
+        info ? info->extent.depth : 0,
+        info ? static_cast<unsigned>(info->usage) : 0,
+        info ? static_cast<unsigned>(info->flags) : 0);
+}
+
 bool should_reject_b10g11r11_3d_image_create(
     VkPhysicalDevice physicalDevice,
     const VkImageCreateInfo* info) {
@@ -6565,6 +6594,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
+    const char* phys_lookup_source = "none";
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it = g_device_dispatch.find(dev_raw_key);
@@ -6599,9 +6629,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         }
 #endif
         auto it_phys = g_device_to_physical_handle.find(dev_raw_key);
-        if (it_phys == g_device_to_physical_handle.end() &&
-            dev_dispatch_key != dev_raw_key) {
+        if (it_phys != g_device_to_physical_handle.end()) {
+            phys_lookup_source = "raw";
+        } else if (dev_dispatch_key != dev_raw_key) {
             it_phys = g_device_to_physical_handle.find(dev_dispatch_key);
+            if (it_phys != g_device_to_physical_handle.end()) {
+                phys_lookup_source = "dispatch";
+            }
         }
         if (it_phys != g_device_to_physical_handle.end()) {
             physical_device = it_phys->second;
@@ -6627,6 +6661,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     const bool has_instance_dispatch =
         physical_device != VK_NULL_HANDLE &&
         get_instance_dispatch_for_physical(physical_device, &instance_dispatch, nullptr);
+
+    if (pCreateInfo &&
+        pCreateInfo->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
+        pCreateInfo->imageType == VK_IMAGE_TYPE_3D) {
+        const bool phys_is_xclipse =
+            physical_device != VK_NULL_HANDLE &&
+            is_xclipse_physical(dispatch_key(physical_device));
+        log_b10g11r11_3d_create_decision_once(
+            pCreateInfo,
+            physical_device,
+            phys_is_xclipse,
+            phys_lookup_source);
+    }
 
     if (should_reject_b10g11r11_3d_image_create(physical_device, pCreateInfo)) {
         return fail_b10g11r11_3d_image_create(*pCreateInfo);
