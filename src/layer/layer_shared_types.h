@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include <vulkan/vulkan.h>
 
@@ -20,6 +21,9 @@ struct TrackedImageInfo {
     VkImageType type = VK_IMAGE_TYPE_2D;
     VkImageUsageFlags usage = 0;
     VkImageCreateFlags flags = 0;
+    bool has_format_list = false;
+    uint32_t format_list_count = 0;
+    std::vector<VkFormat> format_list_formats;
     bool is_depth_stencil_reduced = false;
     VkFormat original_depth_format = VK_FORMAT_UNDEFINED;
 };

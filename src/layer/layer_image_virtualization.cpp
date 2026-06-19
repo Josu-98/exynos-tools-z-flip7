@@ -1,9 +1,38 @@
 #include "layer_image_virtualization.h"
 
+#include <algorithm>
+
 #include "layer_dispatch_key.h"
 #include "layer_vk_struct_clone.h"
+#include "layer_vk_struct_utils.h"
 
 namespace {
+
+TrackedImageInfo make_tracked_image_info(const VkImageCreateInfo* create_info) {
+    TrackedImageInfo info{};
+    if (!create_info) {
+        return info;
+    }
+    info.format = create_info->format;
+    info.type = create_info->imageType;
+    info.usage = create_info->usage;
+    info.flags = create_info->flags;
+
+    auto* format_list = find_struct_in_pnext_chain<VkImageFormatListCreateInfo>(
+        create_info->pNext,
+        VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
+    if (!format_list) {
+        return info;
+    }
+    info.has_format_list = true;
+    info.format_list_count = format_list->viewFormatCount;
+    if (format_list->pViewFormats && format_list->viewFormatCount > 0) {
+        info.format_list_formats.assign(
+            format_list->pViewFormats,
+            format_list->pViewFormats + format_list->viewFormatCount);
+    }
+    return info;
+}
 
 }  // namespace
 
@@ -109,8 +138,7 @@ bool try_create_virtualized_image(
             is_bcn_unorm_srgb_pair_format(pCreateInfo->format) &&
             !is_bcn_srgb_format(pCreateInfo->format);
         virtual_images[image_key] = virtual_info;
-        tracked_images[image_key] =
-            TrackedImageInfo{replacement, patched_info->imageType, patched_info->usage, patched_info->flags};
+        tracked_images[image_key] = make_tracked_image_info(patched_info);
         image_to_device[image_key] = dispatch_key(device);
         decode_image_state.erase(image_key);
         out_result->virtualized = true;
@@ -133,8 +161,7 @@ void track_created_image(
 
     std::lock_guard<std::shared_mutex> guard(lock);
     auto image_key = dispatch_key(image);
-    tracked_images[image_key] =
-        TrackedImageInfo{pCreateInfo->format, pCreateInfo->imageType, pCreateInfo->usage, pCreateInfo->flags};
+    tracked_images[image_key] = make_tracked_image_info(pCreateInfo);
     image_to_device[image_key] = dispatch_key(device);
     decode_image_state.erase(image_key);
 }

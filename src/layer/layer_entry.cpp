@@ -567,6 +567,38 @@ static void log_graphics_pipeline_fingerprint(
             index,
             create_info.pVertexInputState->vertexBindingDescriptionCount,
             create_info.pVertexInputState->vertexAttributeDescriptionCount);
+        const auto* vertex_input = create_info.pVertexInputState;
+        const uint32_t binding_count =
+            std::min<uint32_t>(vertex_input->vertexBindingDescriptionCount, 16u);
+        for (uint32_t i = 0; vertex_input->pVertexBindingDescriptions && i < binding_count; ++i) {
+            const VkVertexInputBindingDescription& binding =
+                vertex_input->pVertexBindingDescriptions[i];
+            EXYNOS_LOGI(
+                "vkCreateGraphicsPipelines wrapper: fingerprint-vertex-binding seq=%llu index=%u "
+                "i=%u binding=%u stride=%u inputRate=%u.",
+                sequence_value,
+                index,
+                i,
+                binding.binding,
+                binding.stride,
+                static_cast<uint32_t>(binding.inputRate));
+        }
+        const uint32_t attribute_count =
+            std::min<uint32_t>(vertex_input->vertexAttributeDescriptionCount, 32u);
+        for (uint32_t i = 0; vertex_input->pVertexAttributeDescriptions && i < attribute_count; ++i) {
+            const VkVertexInputAttributeDescription& attribute =
+                vertex_input->pVertexAttributeDescriptions[i];
+            EXYNOS_LOGI(
+                "vkCreateGraphicsPipelines wrapper: fingerprint-vertex-attribute seq=%llu index=%u "
+                "i=%u location=%u binding=%u format=%u offset=%u.",
+                sequence_value,
+                index,
+                i,
+                attribute.location,
+                attribute.binding,
+                static_cast<uint32_t>(attribute.format),
+                attribute.offset);
+        }
     } else {
         EXYNOS_LOGI(
             "vkCreateGraphicsPipelines wrapper: fingerprint-vertex seq=%llu index=%u absent=true.",
@@ -6540,6 +6572,11 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateGraphicsPipelines(
             inspection_result.sanitized_empty_specialization_data_blocks);
     }
     const VkGraphicsPipelineCreateInfo* forwarded_create_infos = cloned_create_infos.data();
+    for (uint32_t i = 0; i < createInfoCount && i < 8u; ++i) {
+        log_graphics_pipeline_fingerprint(
+            sequence, i,
+            forwarded_create_infos ? forwarded_create_infos[i] : pCreateInfos[i]);
+    }
     std::lock_guard<std::mutex> backend_guard(create_graphics_pipelines_mutex);
     VkResult result = dispatch.create_graphics_pipelines(
         device,
@@ -6932,12 +6969,21 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
     if (pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE) {
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it_image = g_tracked_images.find(dispatch_key(pCreateInfo->image));
+        bool format_list_contains_view = false;
         if (it_image != g_tracked_images.end()) {
             const TrackedImageInfo& tracked = it_image->second;
             const bool tracked_is_suspicious =
                 is_bcn_format(tracked.format) ||
                 tracked.is_depth_stencil_reduced ||
                 tracked.type != VK_IMAGE_TYPE_2D;
+            for (uint32_t i = 0;
+                 tracked.has_format_list && i < tracked.format_list_formats.size();
+                 ++i) {
+                if (tracked.format_list_formats[i] == pCreateInfo->format) {
+                    format_list_contains_view = true;
+                    break;
+                }
+            }
             log_magenta_diag_create_image_view(
                 pCreateInfo->image,
                 pCreateInfo,
@@ -6950,6 +6996,19 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
                 mismatched_tracked_format = tracked.format;
                 mismatched_tracked_type = tracked.type;
                 mismatched_tracked_usage = tracked.usage;
+                EXYNOS_LOGI(
+                    "MagentaDiag vkCreateImageView format-list image=%p viewFormat=%d trackedFormat=%d "
+                    "hasList=%d listCount=%u sampleContainsView=%d sample0=%d sample1=%d sample2=%d sample3=%d.",
+                    reinterpret_cast<void*>(pCreateInfo->image),
+                    static_cast<int>(pCreateInfo->format),
+                    static_cast<int>(tracked.format),
+                    tracked.has_format_list ? 1 : 0,
+                    tracked.format_list_count,
+                    format_list_contains_view ? 1 : 0,
+                    tracked.format_list_formats.size() > 0 ? static_cast<int>(tracked.format_list_formats[0]) : 0,
+                    tracked.format_list_formats.size() > 1 ? static_cast<int>(tracked.format_list_formats[1]) : 0,
+                    tracked.format_list_formats.size() > 2 ? static_cast<int>(tracked.format_list_formats[2]) : 0,
+                    tracked.format_list_formats.size() > 3 ? static_cast<int>(tracked.format_list_formats[3]) : 0);
             }
         }
         if (it_image != g_tracked_images.end() && it_image->second.is_depth_stencil_reduced) {
@@ -6983,6 +7042,26 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
                 }
                 create_info_for_driver = patched_depth_view.ptr();
             }
+        }
+        if (it_image != g_tracked_images.end() &&
+            pCreateInfo->format != it_image->second.format &&
+            !format_list_contains_view) {
+            const VkImageViewCreateInfo* rewrite_source =
+                (create_info_for_driver != pCreateInfo)
+                    ? create_info_for_driver
+                    : pCreateInfo;
+            patched_depth_view = clone_image_view_create_info(rewrite_source);
+            patched_depth_view.ptr()->format = it_image->second.format;
+            EXYNOS_LOGI(
+                "MagentaFix vkCreateImageView format-rewrite image=%p viewFormat=%d -> trackedFormat=%d "
+                "hasList=%d listCount=%u.",
+                reinterpret_cast<void*>(pCreateInfo->image),
+                static_cast<int>(pCreateInfo->format),
+                static_cast<int>(it_image->second.format),
+                it_image->second.has_format_list ? 1 : 0,
+                it_image->second.format_list_count);
+            create_info_for_driver = patched_depth_view.ptr();
+            log_mismatched_view_result = false;
         }
     }
 
