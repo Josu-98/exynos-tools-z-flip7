@@ -1270,24 +1270,6 @@ void record_virtualized_bcn_format(VkFormat format) {
     }
 }
 
-bool should_force_mutable_for_color_reinterpret(const VkImageCreateInfo* info) {
-    if (!info || info->imageType != VK_IMAGE_TYPE_2D) {
-        return false;
-    }
-    if ((info->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0 ||
-        (info->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0) {
-        return false;
-    }
-    switch (info->format) {
-        case VK_FORMAT_R8G8B8A8_UNORM:
-        case VK_FORMAT_B8G8R8A8_UNORM:
-        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
-            return true;
-        default:
-            return false;
-    }
-}
-
 struct VmaRuntimeInitInputs {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device = VK_NULL_HANDLE;
@@ -6776,18 +6758,12 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         }
     }
 
-    vku::safe_VkImageCreateInfo patched_mutable_info;
     vku::safe_VkImageCreateInfo patched_depth_info;
     const VkImageCreateInfo* create_info_for_driver = pCreateInfo;
     bool depth_reduced = false;
     VkFormat original_depth_format = VK_FORMAT_UNDEFINED;
     VkFormat reduced_depth_format = VK_FORMAT_UNDEFINED;
     LayerSettingsSnapshot settings = snapshot_layer_settings();
-    if (should_force_mutable_for_color_reinterpret(pCreateInfo)) {
-        patched_mutable_info = clone_image_create_info(pCreateInfo);
-        patched_mutable_info.ptr()->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-        create_info_for_driver = patched_mutable_info.ptr();
-    }
     if (pCreateInfo &&
         has_instance_dispatch &&
         (pCreateInfo->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0 &&
@@ -6949,6 +6925,10 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
 
     vku::safe_VkImageViewCreateInfo patched_depth_view;
     const VkImageViewCreateInfo* create_info_for_driver = pCreateInfo;
+    bool log_mismatched_view_result = false;
+    VkFormat mismatched_tracked_format = VK_FORMAT_UNDEFINED;
+    VkImageType mismatched_tracked_type = VK_IMAGE_TYPE_2D;
+    VkImageUsageFlags mismatched_tracked_usage = 0;
     if (pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE) {
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it_image = g_tracked_images.find(dispatch_key(pCreateInfo->image));
@@ -6965,6 +6945,12 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
                 tracked.type,
                 tracked.usage,
                 tracked_is_suspicious);
+            if (pCreateInfo->format != tracked.format) {
+                log_mismatched_view_result = true;
+                mismatched_tracked_format = tracked.format;
+                mismatched_tracked_type = tracked.type;
+                mismatched_tracked_usage = tracked.usage;
+            }
         }
         if (it_image != g_tracked_images.end() && it_image->second.is_depth_stencil_reduced) {
             bool needs_patch = false;
@@ -7002,6 +6988,18 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
 
     VkResult result =
         dispatch.create_image_view(device, create_info_for_driver, pAllocator, pView);
+    if (log_mismatched_view_result) {
+        EXYNOS_LOGI(
+            "MagentaDiag vkCreateImageView backend-result result=%d image=%p view=%p viewFormat=%d trackedFormat=%d trackedType=%d trackedUsage=0x%x aspect=0x%x.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(pCreateInfo->image),
+            result == VK_SUCCESS && pView ? reinterpret_cast<void*>(*pView) : nullptr,
+            static_cast<int>(pCreateInfo->format),
+            static_cast<int>(mismatched_tracked_format),
+            static_cast<int>(mismatched_tracked_type),
+            mismatched_tracked_usage,
+            pCreateInfo->subresourceRange.aspectMask);
+    }
     return result;
 }
 
