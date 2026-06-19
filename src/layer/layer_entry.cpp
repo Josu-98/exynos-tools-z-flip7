@@ -7788,6 +7788,28 @@ VKAPI_ATTR void VKAPI_CALL layer_CmdCopyImage(
         log_magenta_diag_copy_image_route("vkCmdCopyImage", route, true);
         return;
     }
+    {
+        static std::atomic<uint32_t> s_copy_diag_count{0};
+        if (s_copy_diag_count.fetch_add(1) < 500) {
+            std::shared_lock<std::shared_mutex> guard(g_lock);
+            auto it_src = g_tracked_images.find(dispatch_key(srcImage));
+            auto it_dst = g_tracked_images.find(dispatch_key(dstImage));
+            if (it_src != g_tracked_images.end() && it_dst != g_tracked_images.end()) {
+                EXYNOS_LOGI(
+                    "MagentaDiag vkCmdCopyImage srcFormat=%d dstFormat=%d srcType=%d dstType=%d "
+                    "srcUsage=0x%x dstUsage=0x%x srcLayout=%d dstLayout=%d regionCount=%u.",
+                    static_cast<int>(it_src->second.format),
+                    static_cast<int>(it_dst->second.format),
+                    static_cast<int>(it_src->second.type),
+                    static_cast<int>(it_dst->second.type),
+                    static_cast<unsigned>(it_src->second.usage),
+                    static_cast<unsigned>(it_dst->second.usage),
+                    static_cast<int>(srcImageLayout),
+                    static_cast<int>(dstImageLayout),
+                    regionCount);
+            }
+        }
+    }
     dispatch.cmd_copy_image(
         commandBuffer,
         srcImage,
@@ -8013,6 +8035,30 @@ VKAPI_ATTR void VKAPI_CALL layer_CmdBlitImage(
     if (should_block_native_virtual_image_transfer(route)) {
         g_blocked_incompatible_virtual_transfers.fetch_add(1);
         return;
+    }
+
+    {
+        static std::atomic<uint32_t> s_blit_diag_count{0};
+        if (s_blit_diag_count.fetch_add(1) < 500) {
+            std::shared_lock<std::shared_mutex> guard(g_lock);
+            auto it_src = g_tracked_images.find(dispatch_key(srcImage));
+            auto it_dst = g_tracked_images.find(dispatch_key(dstImage));
+            if (it_src != g_tracked_images.end() && it_dst != g_tracked_images.end()) {
+                EXYNOS_LOGI(
+                    "MagentaDiag vkCmdBlitImage srcFormat=%d dstFormat=%d srcType=%d dstType=%d "
+                    "srcUsage=0x%x dstUsage=0x%x srcLayout=%d dstLayout=%d regionCount=%u filter=%d.",
+                    static_cast<int>(it_src->second.format),
+                    static_cast<int>(it_dst->second.format),
+                    static_cast<int>(it_src->second.type),
+                    static_cast<int>(it_dst->second.type),
+                    static_cast<unsigned>(it_src->second.usage),
+                    static_cast<unsigned>(it_dst->second.usage),
+                    static_cast<int>(srcImageLayout),
+                    static_cast<int>(dstImageLayout),
+                    regionCount,
+                    static_cast<int>(filter));
+            }
+        }
     }
 
     dispatch.cmd_blit_image(
