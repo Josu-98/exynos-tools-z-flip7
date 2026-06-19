@@ -5056,6 +5056,11 @@ void log_b10g11r11_3d_create_decision_once(
 bool should_reject_b10g11r11_3d_image_create(
     VkPhysicalDevice physicalDevice,
     const VkImageCreateInfo* info) {
+    // ponytail: Eden does not handle VK_ERROR_FORMAT_NOT_SUPPORTED here; keep query denial/logs only.
+    (void)physicalDevice;
+    (void)info;
+    return false;
+#if 0
     if (!info ||
         physicalDevice == VK_NULL_HANDLE ||
         !is_xclipse_physical(physical_key(physicalDevice))) {
@@ -5070,6 +5075,7 @@ bool should_reject_b10g11r11_3d_image_create(
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                            VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) != 0;
+#endif
 }
 
 VkResult fail_b10g11r11_3d_image_create(const VkImageCreateInfo& info) {
