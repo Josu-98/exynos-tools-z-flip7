@@ -1894,7 +1894,7 @@ bool compute_virtual_bc_feature_enabled(
                 kRepresentativeUsage,
                 0,
                 snapshot_virtualization_policy_settings(),
-                is_xclipse_physical(dispatch_key(physicalDevice)),
+                is_xclipse_physical(physical_key(physicalDevice)),
                 g_lock,
                 g_bcn_native_support_cache)) {
             return true;
@@ -2038,7 +2038,7 @@ void virtualize_format_properties_if_needed(
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             0,
             snapshot_virtualization_policy_settings(),
-            is_xclipse_physical(dispatch_key(physicalDevice)),
+            is_xclipse_physical(physical_key(physicalDevice)),
             g_lock,
             g_bcn_native_support_cache)) {
         return;
@@ -4998,7 +4998,7 @@ VkResult fail_virtual_bcn_image_format_query(VkImageFormatProperties* props) {
 bool should_reject_b10g11r11_3d_image_query(
     VkPhysicalDevice physicalDevice,
     const VkPhysicalDeviceImageFormatInfo2& info) {
-    if (!is_xclipse_physical(dispatch_key(physicalDevice))) {
+    if (!is_xclipse_physical(physical_key(physicalDevice))) {
         return false;
     }
     if (info.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
@@ -5058,7 +5058,7 @@ bool should_reject_b10g11r11_3d_image_create(
     const VkImageCreateInfo* info) {
     if (!info ||
         physicalDevice == VK_NULL_HANDLE ||
-        !is_xclipse_physical(dispatch_key(physicalDevice))) {
+        !is_xclipse_physical(physical_key(physicalDevice))) {
         return false;
     }
     if (info->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
@@ -5193,7 +5193,7 @@ bool prepare_virtual_bcn_image_format_query(
             original_info.usage,
             original_info.flags,
             snapshot_virtualization_policy_settings(),
-            is_xclipse_physical(dispatch_key(physicalDevice)),
+            is_xclipse_physical(physical_key(physicalDevice)),
             g_lock,
             g_bcn_native_support_cache)) {
         return false;
@@ -5544,7 +5544,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
         descriptor_buffer_support.extension_supported &&
         descriptor_buffer_support.descriptor_buffer_feature_supported &&
         descriptor_buffer_support.buffer_device_address_feature_supported &&
-        is_xclipse_physical(dispatch_key(physicalDevice));
+        is_xclipse_physical(physical_key(physicalDevice));
 
 #ifdef VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer_feature_ci{};
@@ -6667,7 +6667,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         pCreateInfo->imageType == VK_IMAGE_TYPE_3D) {
         const bool phys_is_xclipse =
             physical_device != VK_NULL_HANDLE &&
-            is_xclipse_physical(dispatch_key(physical_device));
+            is_xclipse_physical(physical_key(physical_device));
         log_b10g11r11_3d_create_decision_once(
             pCreateInfo,
             physical_device,
@@ -6688,7 +6688,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                     dispatch,
                     instance_dispatch,
                     snapshot_virtualization_policy_settings(),
-                    is_xclipse_physical(dispatch_key(physical_device)),
+                    is_xclipse_physical(physical_key(physical_device)),
                     pCreateInfo,
                     pAllocator,
                     pImage,
@@ -6735,7 +6735,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         is_depth_stencil_format(pCreateInfo->format) &&
         settings.depth_override_mode != DEPTH_OVERRIDE_NONE &&
         settings.depth_override_mode != DEPTH_OVERRIDE_DISABLED &&
-        (!settings.xclipse_only || is_xclipse_physical(dispatch_key(physical_device)))) {
+        (!settings.xclipse_only || is_xclipse_physical(physical_key(physical_device)))) {
         VkFormat replacement = choose_depth_override_format(
             physical_device,
             instance_dispatch,
