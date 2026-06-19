@@ -6823,6 +6823,34 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         }
     }
 
+    vku::safe_VkImageCreateInfo stripped_format_list_info;
+    bool stripped_format_list = false;
+    uint32_t saved_format_list_count = 0;
+    std::vector<VkFormat> saved_format_list_formats;
+    if (create_info_for_driver && create_info_for_driver->pNext) {
+        auto* format_list = find_struct_in_pnext_chain<VkImageFormatListCreateInfo>(
+            create_info_for_driver->pNext,
+            VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
+        if (format_list) {
+            saved_format_list_count = format_list->viewFormatCount;
+            if (format_list->pViewFormats && format_list->viewFormatCount > 0) {
+                saved_format_list_formats.assign(
+                    format_list->pViewFormats,
+                    format_list->pViewFormats + format_list->viewFormatCount);
+            }
+            stripped_format_list_info = clone_image_create_info(create_info_for_driver);
+            remove_struct_from_cloned_pnext_chain<VkImageFormatListCreateInfo>(
+                &stripped_format_list_info.pNext,
+                VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
+            create_info_for_driver = stripped_format_list_info.ptr();
+            stripped_format_list = true;
+            EXYNOS_LOGI(
+                "MagentaFix vkCreateImage strip-format-list format=%d viewFormatCount=%u.",
+                static_cast<int>(pCreateInfo->format),
+                saved_format_list_count);
+        }
+    }
+
     VkResult result = dispatch.create_image(device, create_info_for_driver, pAllocator, pImage);
 #ifdef __ANDROID__
     if (native_buffer) {
@@ -6857,6 +6885,15 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                 pCreateInfo->extent.height,
                 pCreateInfo->extent.depth,
                 pCreateInfo->usage);
+        }
+        if (stripped_format_list) {
+            std::lock_guard<std::shared_mutex> guard(g_lock);
+            auto it = g_tracked_images.find(dispatch_key(*pImage));
+            if (it != g_tracked_images.end()) {
+                it->second.has_format_list = true;
+                it->second.format_list_count = saved_format_list_count;
+                it->second.format_list_formats = saved_format_list_formats;
+            }
         }
 #ifdef __ANDROID__
         if (native_buffer) {
@@ -7042,27 +7079,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
                 }
                 create_info_for_driver = patched_depth_view.ptr();
             }
-        }
-        if (it_image != g_tracked_images.end() &&
-            it_image->second.has_format_list &&
-            pCreateInfo->format != it_image->second.format &&
-            !format_list_contains_view) {
-            const VkImageViewCreateInfo* rewrite_source =
-                (create_info_for_driver != pCreateInfo)
-                    ? create_info_for_driver
-                    : pCreateInfo;
-            patched_depth_view = clone_image_view_create_info(rewrite_source);
-            patched_depth_view.ptr()->format = it_image->second.format;
-            EXYNOS_LOGI(
-                "MagentaFix vkCreateImageView format-rewrite image=%p viewFormat=%d -> trackedFormat=%d "
-                "hasList=%d listCount=%u.",
-                reinterpret_cast<void*>(pCreateInfo->image),
-                static_cast<int>(pCreateInfo->format),
-                static_cast<int>(it_image->second.format),
-                it_image->second.has_format_list ? 1 : 0,
-                it_image->second.format_list_count);
-            create_info_for_driver = patched_depth_view.ptr();
-            log_mismatched_view_result = false;
         }
     }
 
