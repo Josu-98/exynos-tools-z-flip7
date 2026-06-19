@@ -6848,7 +6848,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     bool expanded_format_list = false;
     uint32_t saved_format_list_count = 0;
     std::vector<VkFormat> saved_format_list_formats;
-    if (create_info_for_driver && create_info_for_driver->pNext) {
+    if (create_info_for_driver && create_info_for_driver->pNext && !native_buffer) {
         auto* format_list = find_struct_in_pnext_chain<VkImageFormatListCreateInfo>(
             create_info_for_driver->pNext,
             VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
