@@ -1910,10 +1910,10 @@ bool should_advertise_virtual_bc_feature(
         return false;
     }
 
-    const void* physical_key = dispatch_key(physicalDevice);
+    const void* phys_key = physical_key(physicalDevice);
     {
         std::shared_lock<std::shared_mutex> guard(g_lock);
-        auto it = g_physical_runtime.find(const_cast<void*>(physical_key));
+        auto it = g_physical_runtime.find(const_cast<void*>(phys_key));
         if (it != g_physical_runtime.end() && it->second.virtual_bc_feature_cached) {
             return it->second.virtual_bc_feature_enabled;
         }
@@ -1922,7 +1922,7 @@ bool should_advertise_virtual_bc_feature(
     bool advertise = compute_virtual_bc_feature_enabled(physicalDevice, dispatch);
     {
         std::lock_guard<std::shared_mutex> guard(g_lock);
-        auto it = g_physical_runtime.find(const_cast<void*>(physical_key));
+        auto it = g_physical_runtime.find(const_cast<void*>(phys_key));
         if (it != g_physical_runtime.end()) {
             it->second.virtual_bc_feature_cached = true;
             it->second.virtual_bc_feature_enabled = advertise;
@@ -5509,6 +5509,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
 
     auto create_info_copy = clone_device_create_info(pCreateInfo);
     const VkDeviceCreateInfo* create_info_for_driver = pCreateInfo;
+    VkPhysicalDeviceFeatures forwarded_features{};
     if (standalone_driver_mode) {
 #if defined(__ANDROID__)
         strip_leading_loader_device_create_infos(create_info_copy.ptr());
@@ -5521,6 +5522,28 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateDevice(
             create_info_copy.ppEnabledLayerNames = nullptr;
         }
         create_info_for_driver = create_info_copy.ptr();
+    }
+    if (should_advertise_virtual_bc_feature(physicalDevice, instance_dispatch)) {
+        bool stripped_virtual_bc_feature = false;
+        if (create_info_copy.pEnabledFeatures &&
+            create_info_copy.pEnabledFeatures->textureCompressionBC == VK_TRUE) {
+            forwarded_features = *create_info_copy.pEnabledFeatures;
+            forwarded_features.textureCompressionBC = VK_FALSE;
+            create_info_copy.pEnabledFeatures = &forwarded_features;
+            stripped_virtual_bc_feature = true;
+        }
+        auto* features2 = find_struct_in_pnext_chain<VkPhysicalDeviceFeatures2>(
+            const_cast<void*>(create_info_copy.pNext),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
+        if (features2 && features2->features.textureCompressionBC == VK_TRUE) {
+            features2->features.textureCompressionBC = VK_FALSE;
+            stripped_virtual_bc_feature = true;
+        }
+        if (stripped_virtual_bc_feature) {
+            EXYNOS_LOGI(
+                "vkCreateDevice stripped virtual textureCompressionBC before backend create.");
+            create_info_for_driver = create_info_copy.ptr();
+        }
     }
     bool descriptor_buffer_feature_requested =
         device_create_requests_descriptor_buffer_feature(pCreateInfo);
