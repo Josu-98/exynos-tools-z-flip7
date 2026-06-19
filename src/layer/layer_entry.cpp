@@ -6555,6 +6555,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                         pCreateInfo->arrayLayers,
                         virtualization.actual_usage,
                         virtualization.actual_flags);
+                    log_magenta_diag_create_image(pCreateInfo, true, false);
                 }
                 return virtualization.result;
             }
@@ -6625,6 +6626,14 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                 pCreateInfo->extent.height,
                 pCreateInfo->extent.depth,
                 pCreateInfo->usage);
+        }
+#ifdef __ANDROID__
+        if (native_buffer) {
+            log_magenta_diag_create_image(pCreateInfo, false, true);
+        } else
+#endif
+        {
+            log_magenta_diag_create_image(pCreateInfo, false, false);
         }
     }
     return result;
@@ -6725,6 +6734,20 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
     if (pCreateInfo && pCreateInfo->image != VK_NULL_HANDLE) {
         std::shared_lock<std::shared_mutex> guard(g_lock);
         auto it_image = g_tracked_images.find(dispatch_key(pCreateInfo->image));
+        if (it_image != g_tracked_images.end()) {
+            const TrackedImageInfo& tracked = it_image->second;
+            const bool tracked_is_suspicious =
+                is_bcn_format(tracked.format) ||
+                tracked.is_depth_stencil_reduced ||
+                tracked.type != VK_IMAGE_TYPE_2D;
+            log_magenta_diag_create_image_view(
+                pCreateInfo->image,
+                pCreateInfo,
+                tracked.format,
+                tracked.type,
+                tracked.usage,
+                tracked_is_suspicious);
+        }
         if (it_image != g_tracked_images.end() && it_image->second.is_depth_stencil_reduced) {
             bool needs_patch = false;
             if (pCreateInfo->format == it_image->second.original_depth_format) {
@@ -7412,6 +7435,7 @@ VKAPI_ATTR void VKAPI_CALL layer_CmdCopyImage(
         &log_copy_image_route_warning);
     if (should_block_native_virtual_image_transfer(route)) {
         g_blocked_incompatible_virtual_transfers.fetch_add(1);
+        log_magenta_diag_copy_image_route("vkCmdCopyImage", route, true);
         return;
     }
     dispatch.cmd_copy_image(
@@ -7479,6 +7503,7 @@ void handle_copy_image2_common(
         &log_copy_image_route_warning);
     if (should_block_native_virtual_image_transfer(route)) {
         g_blocked_incompatible_virtual_transfers.fetch_add(1);
+        log_magenta_diag_copy_image_route(api_name, route, true);
         return;
     }
     dispatch_call();

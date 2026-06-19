@@ -7,7 +7,9 @@
 #include <vector>
 
 #include "layer_device_dispatch_types.h"
+#include "layer_copy_image_routing.h"
 #include "layer_dispatch_key.h"
+#include "layer_format_virtualization.h"
 #include "layer_global_state.h"
 #include "layer_logging.h"
 #include "layer_settings_runtime.h"
@@ -424,4 +426,236 @@ void collect_gpu_microbenchmarks(
     if (destroy_unready) {
         destroy_recycled_gpu_benchmark_query_pools(device, dispatch);
     }
+}
+
+namespace {
+
+constexpr uint64_t kMagentaDiagFirstN = 4u;
+constexpr uint64_t kMagentaDiagModulo = 64u;
+
+std::atomic<uint64_t>& magenta_diag_create_image_counter() {
+    static std::atomic<uint64_t> counter{0};
+    return counter;
+}
+
+std::atomic<uint64_t>& magenta_diag_create_image_view_counter() {
+    static std::atomic<uint64_t> counter{0};
+    return counter;
+}
+
+std::atomic<uint64_t>& magenta_diag_copy_image_route_counter() {
+    static std::atomic<uint64_t> counter{0};
+    return counter;
+}
+
+bool should_log_magenta_diag(std::atomic<uint64_t>& counter) {
+    const uint64_t count = counter.fetch_add(1, std::memory_order_relaxed) + 1u;
+    return count <= kMagentaDiagFirstN || (count % kMagentaDiagModulo) == 0u;
+}
+
+bool is_depth_stencil_only_format(VkFormat format) {
+    switch (format) {
+        case VK_FORMAT_D16_UNORM:
+        case VK_FORMAT_X8_D24_UNORM_PACK32:
+        case VK_FORMAT_D32_SFLOAT:
+        case VK_FORMAT_S8_UINT:
+        case VK_FORMAT_D16_UNORM_S8_UINT:
+        case VK_FORMAT_D24_UNORM_S8_UINT:
+        case VK_FORMAT_D32_SFLOAT_S8_UINT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_create_image_suspicious(const VkImageCreateInfo* pCreateInfo) {
+    if (!pCreateInfo) {
+        return false;
+    }
+    if (is_bcn_format(pCreateInfo->format)) {
+        return true;
+    }
+    if (pCreateInfo->imageType != VK_IMAGE_TYPE_2D) {
+        return true;
+    }
+    if (pCreateInfo->extent.depth > 1u) {
+        return true;
+    }
+    if (pCreateInfo->mipLevels > 12u || pCreateInfo->arrayLayers > 64u) {
+        return true;
+    }
+    if (is_depth_stencil_only_format(pCreateInfo->format)) {
+        return true;
+    }
+    if ((pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0 &&
+        (pCreateInfo->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0) {
+        return true;
+    }
+    if ((pCreateInfo->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0) {
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+void log_magenta_diag_create_image(
+    const VkImageCreateInfo* pCreateInfo,
+    bool is_virtualized_replacement,
+    bool is_native_buffer_path) {
+    if (!pCreateInfo) {
+        return;
+    }
+    if (!is_virtualized_replacement &&
+        !is_native_buffer_path &&
+        !is_create_image_suspicious(pCreateInfo)) {
+        return;
+    }
+    if (!should_log_magenta_diag(magenta_diag_create_image_counter())) {
+        return;
+    }
+
+    const char* reason = "suspicious";
+    if (is_virtualized_replacement) {
+        reason = "virtualized";
+    } else if (is_native_buffer_path) {
+        reason = "native-buffer";
+    } else if (is_bcn_format(pCreateInfo->format)) {
+        reason = "bcn-format";
+    } else if (pCreateInfo->imageType != VK_IMAGE_TYPE_2D) {
+        reason = "non-2d";
+    } else if (pCreateInfo->extent.depth > 1u) {
+        reason = "3d";
+    } else if (pCreateInfo->mipLevels > 12u || pCreateInfo->arrayLayers > 64u) {
+        reason = "high-mips-or-layers";
+    } else if (is_depth_stencil_only_format(pCreateInfo->format)) {
+        reason = "depth-only";
+    } else if ((pCreateInfo->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0) {
+        reason = "cube";
+    }
+
+    EXYNOS_LOGI(
+        "MagentaDiag vkCreateImage reason=%s format=%d type=%d extent=%ux%ux%u "
+        "mips=%u layers=%u usage=0x%x flags=0x%x tiling=%d samples=0x%x "
+        "sharing=%d queueFamilies=%u.",
+        reason,
+        static_cast<int>(pCreateInfo->format),
+        static_cast<int>(pCreateInfo->imageType),
+        pCreateInfo->extent.width,
+        pCreateInfo->extent.height,
+        pCreateInfo->extent.depth,
+        pCreateInfo->mipLevels,
+        pCreateInfo->arrayLayers,
+        static_cast<unsigned>(pCreateInfo->usage),
+        static_cast<unsigned>(pCreateInfo->flags),
+        static_cast<int>(pCreateInfo->tiling),
+        static_cast<unsigned>(pCreateInfo->samples),
+        static_cast<int>(pCreateInfo->sharingMode),
+        pCreateInfo->queueFamilyIndexCount);
+}
+
+void log_magenta_diag_create_image_view(
+    VkImage image,
+    const VkImageViewCreateInfo* pCreateInfo,
+    VkFormat tracked_image_format,
+    VkImageType tracked_image_type,
+    VkImageUsageFlags tracked_image_usage,
+    bool tracked_is_suspicious) {
+    if (!pCreateInfo) {
+        return;
+    }
+    const bool view_format_differs =
+        pCreateInfo->format != VK_FORMAT_UNDEFINED &&
+        pCreateInfo->format != tracked_image_format;
+    const bool view_aspect_differs =
+        tracked_image_format != VK_FORMAT_UNDEFINED &&
+        ((is_depth_stencil_only_format(tracked_image_format) &&
+          (pCreateInfo->subresourceRange.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0) ||
+         (!is_depth_stencil_only_format(tracked_image_format) &&
+          !is_bcn_format(tracked_image_format) &&
+          (pCreateInfo->subresourceRange.aspectMask &
+           (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0));
+    if (!tracked_is_suspicious && !view_format_differs && !view_aspect_differs) {
+        return;
+    }
+    if (!should_log_magenta_diag(magenta_diag_create_image_view_counter())) {
+        return;
+    }
+
+    const char* reason = "suspicious-tracked";
+    if (view_format_differs) {
+        reason = "view-format-mismatch";
+    } else if (view_aspect_differs) {
+        reason = "view-aspect-mismatch";
+    } else if (tracked_is_suspicious) {
+        reason = "tracked-bcn-or-unusual";
+    }
+
+    EXYNOS_LOGI(
+        "MagentaDiag vkCreateImageView reason=%s image=%p viewFormat=%d viewAspect=0x%x "
+        "trackedFormat=%d trackedType=%d trackedUsage=0x%x subresourceRange=%u..%u mip=%u..%u.",
+        reason,
+        reinterpret_cast<void*>(image),
+        static_cast<int>(pCreateInfo->format),
+        static_cast<unsigned>(pCreateInfo->subresourceRange.aspectMask),
+        static_cast<int>(tracked_image_format),
+        static_cast<int>(tracked_image_type),
+        static_cast<unsigned>(tracked_image_usage),
+        pCreateInfo->subresourceRange.baseArrayLayer,
+        pCreateInfo->subresourceRange.layerCount,
+        pCreateInfo->subresourceRange.baseMipLevel,
+        pCreateInfo->subresourceRange.levelCount);
+}
+
+void log_magenta_diag_copy_image_route(
+    const char* api_name,
+    const CopyImageRouteInfo& route,
+    bool blocked_by_policy) {
+    if (!api_name) {
+        api_name = "vkCmdCopyImage";
+    }
+    const bool src_suspicious =
+        route.src_actual_format != VK_FORMAT_UNDEFINED &&
+        (is_bcn_format(route.src_actual_format) ||
+         is_depth_stencil_only_format(route.src_actual_format));
+    const bool dst_suspicious =
+        route.dst_actual_format != VK_FORMAT_UNDEFINED &&
+        (is_bcn_format(route.dst_actual_format) ||
+         is_depth_stencil_only_format(route.dst_actual_format));
+    const bool interesting_route =
+        (route.involves_virtual && route.needs_special_path) ||
+        blocked_by_policy ||
+        src_suspicious ||
+        dst_suspicious;
+    if (!interesting_route) {
+        return;
+    }
+    if (!should_log_magenta_diag(magenta_diag_copy_image_route_counter())) {
+        return;
+    }
+
+    const char* reason = "special-fallback";
+    if (blocked_by_policy) {
+        reason = "blocked-by-policy";
+    } else if (route.involves_virtual && route.needs_special_path) {
+        reason = route.can_copy_real_images ? "virtual-real" : "virtual-special";
+    } else if (src_suspicious || dst_suspicious) {
+        reason = "suspicious-format";
+    }
+
+    EXYNOS_LOGI(
+        "MagentaDiag %s reason=%s involvesVirtual=%d canCopyReal=%d needsSpecial=%d "
+        "canUseSpecial=%d srcFmt=%d srcType=%d srcUsage=0x%x dstFmt=%d dstType=%d dstUsage=0x%x.",
+        api_name,
+        reason,
+        route.involves_virtual ? 1 : 0,
+        route.can_copy_real_images ? 1 : 0,
+        route.needs_special_path ? 1 : 0,
+        route.can_use_special_path ? 1 : 0,
+        static_cast<int>(route.src_actual_format),
+        static_cast<int>(route.src_type),
+        static_cast<unsigned>(route.src_usage),
+        static_cast<int>(route.dst_actual_format),
+        static_cast<int>(route.dst_type),
+        static_cast<unsigned>(route.dst_usage));
 }

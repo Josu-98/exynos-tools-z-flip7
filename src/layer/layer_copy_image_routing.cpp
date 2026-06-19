@@ -1,5 +1,6 @@
 #include "layer_copy_image_routing.h"
 #include "layer_dispatch_key.h"
+#include "layer_telemetry.h"
 
 CopyImageRouteInfo classify_copy_image_route(
     VkImage src_image,
@@ -88,5 +89,6 @@ void note_copy_image_route(
             static_cast<int>(route.src_actual_format),
             static_cast<int>(route.dst_actual_format));
     }
+    log_magenta_diag_copy_image_route(api_name, route, false);
     log_decode_stats_fn();
 }
