@@ -4995,6 +4995,56 @@ VkResult fail_virtual_bcn_image_format_query(VkImageFormatProperties* props) {
     return VK_ERROR_FORMAT_NOT_SUPPORTED;
 }
 
+bool should_reject_b10g11r11_3d_image_query(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceImageFormatInfo2& info) {
+    if (!is_xclipse_physical(dispatch_key(physicalDevice))) {
+        return false;
+    }
+    if (info.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+        info.type != VK_IMAGE_TYPE_3D) {
+        return false;
+    }
+    return (info.usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
+                          VK_IMAGE_USAGE_STORAGE_BIT |
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) != 0;
+}
+
+void warn_b10g11r11_3d_query_rejected_once(const char* api_name, const VkPhysicalDeviceImageFormatInfo2& info) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+        EXYNOS_LOGW(
+            "%s rejecting B10G11R11 3D image support on Xclipse (usage=0x%x flags=0x%x) "
+            "to force renderer fallback for magenta texture investigation.",
+            api_name,
+            static_cast<unsigned>(info.usage),
+            static_cast<unsigned>(info.flags));
+    }
+}
+
+VkResult fail_b10g11r11_3d_image_format_query(
+    const char* api_name,
+    const VkPhysicalDeviceImageFormatInfo2& info,
+    VkImageFormatProperties* props) {
+    warn_b10g11r11_3d_query_rejected_once(api_name, info);
+    zero_image_format_properties(props);
+    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+}
+
+VkResult fail_b10g11r11_3d_image_format_query(
+    const char* api_name,
+    const VkPhysicalDeviceImageFormatInfo2& info,
+    VkImageFormatProperties2* props) {
+    warn_b10g11r11_3d_query_rejected_once(api_name, info);
+    if (props) {
+        zero_image_format_properties(&props->imageFormatProperties);
+        sanitize_virtual_bcn_output_pnext(nullptr, props->pNext);
+    }
+    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+}
+
 VkResult normalize_virtual_bcn_image_format_properties(
     const VkPhysicalDeviceImageFormatInfo2& original_info,
     VkImageFormatProperties* props) {
@@ -5136,6 +5186,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceImageFormatProperties(
     original_info.usage = usage;
     original_info.flags = flags;
 
+    if (should_reject_b10g11r11_3d_image_query(physicalDevice, original_info)) {
+        return fail_b10g11r11_3d_image_format_query(
+            "vkGetPhysicalDeviceImageFormatProperties",
+            original_info,
+            pImageFormatProperties);
+    }
+
     VkPhysicalDeviceImageFormatInfo2 query_info{};
     bool virtualized = false;
     VirtualBcnImageFormatPnextPatch pnext_patch{};
@@ -5207,6 +5264,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceImageFormatProperties2(
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
+    if (should_reject_b10g11r11_3d_image_query(physicalDevice, *pImageFormatInfo)) {
+        return fail_b10g11r11_3d_image_format_query(
+            "vkGetPhysicalDeviceImageFormatProperties2",
+            *pImageFormatInfo,
+            pImageFormatProperties);
+    }
+
     VkPhysicalDeviceImageFormatInfo2 query_info{};
     bool virtualized = false;
     VirtualBcnImageFormatPnextPatch pnext_patch{};
@@ -5263,6 +5327,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceImageFormatProperties2KHR(
         !pImageFormatInfo ||
         !pImageFormatProperties) {
         return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    if (should_reject_b10g11r11_3d_image_query(physicalDevice, *pImageFormatInfo)) {
+        return fail_b10g11r11_3d_image_format_query(
+            "vkGetPhysicalDeviceImageFormatProperties2KHR",
+            *pImageFormatInfo,
+            pImageFormatProperties);
     }
 
     VkPhysicalDeviceImageFormatInfo2 query_info{};
