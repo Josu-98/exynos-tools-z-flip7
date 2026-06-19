@@ -6823,8 +6823,29 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
         }
     }
 
-    vku::safe_VkImageCreateInfo stripped_format_list_info;
-    bool stripped_format_list = false;
+    static const VkFormat kExtraFormats[] = {
+        VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT, VK_FORMAT_R8_SRGB,
+        VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8_SRGB,
+        VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_SRGB,
+        VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_B8G8R8A8_SNORM, VK_FORMAT_B8G8R8A8_UINT, VK_FORMAT_B8G8R8A8_SINT, VK_FORMAT_B8G8R8A8_SRGB,
+        VK_FORMAT_A8B8G8R8_UNORM_PACK32, VK_FORMAT_A8B8G8R8_SNORM_PACK32, VK_FORMAT_A8B8G8R8_UINT_PACK32, VK_FORMAT_A8B8G8R8_SINT_PACK32, VK_FORMAT_A8B8G8R8_SRGB_PACK32,
+        VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_FORMAT_A2R10G10B10_SNORM_PACK32, VK_FORMAT_A2R10G10B10_UINT_PACK32, VK_FORMAT_A2R10G10B10_SINT_PACK32,
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_SNORM_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32, VK_FORMAT_A2B10G10R10_SINT_PACK32,
+        VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_SFLOAT,
+        VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SFLOAT,
+        VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT, VK_FORMAT_R16G16B16A16_SFLOAT,
+        VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SFLOAT,
+        VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SFLOAT,
+        VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32_SFLOAT,
+        VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT, VK_FORMAT_R32G32B32A32_SFLOAT,
+        VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32,
+        VK_FORMAT_D16_UNORM, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT,
+    };
+    constexpr uint32_t kExtraFormatCount = sizeof(kExtraFormats) / sizeof(kExtraFormats[0]);
+
+    vku::safe_VkImageCreateInfo expanded_format_list_info;
+    bool expanded_format_list = false;
     uint32_t saved_format_list_count = 0;
     std::vector<VkFormat> saved_format_list_formats;
     if (create_info_for_driver && create_info_for_driver->pNext) {
@@ -6838,16 +6859,33 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                     format_list->pViewFormats,
                     format_list->pViewFormats + format_list->viewFormatCount);
             }
-            stripped_format_list_info = clone_image_create_info(create_info_for_driver);
-            remove_struct_from_cloned_pnext_chain<VkImageFormatListCreateInfo>(
-                &stripped_format_list_info.pNext,
+            std::vector<VkFormat> expanded;
+            expanded.reserve(saved_format_list_count + kExtraFormatCount);
+            for (uint32_t i = 0; i < saved_format_list_count; ++i) {
+                expanded.push_back(format_list->pViewFormats[i]);
+            }
+            for (uint32_t i = 0; i < kExtraFormatCount; ++i) {
+                if (std::find(expanded.begin(), expanded.end(), kExtraFormats[i]) == expanded.end()) {
+                    expanded.push_back(kExtraFormats[i]);
+                }
+            }
+            expanded_format_list_info = clone_image_create_info(create_info_for_driver);
+            auto* cloned_list = find_struct_in_pnext_chain<VkImageFormatListCreateInfo>(
+                const_cast<void*>(expanded_format_list_info.pNext),
                 VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
-            create_info_for_driver = stripped_format_list_info.ptr();
-            stripped_format_list = true;
-            EXYNOS_LOGI(
-                "MagentaFix vkCreateImage strip-format-list format=%d viewFormatCount=%u.",
-                static_cast<int>(pCreateInfo->format),
-                saved_format_list_count);
+            if (cloned_list) {
+                delete[] cloned_list->pViewFormats;
+                cloned_list->viewFormatCount = static_cast<uint32_t>(expanded.size());
+                cloned_list->pViewFormats = new VkFormat[expanded.size()];
+                std::copy(expanded.begin(), expanded.end(), const_cast<VkFormat*>(cloned_list->pViewFormats));
+                create_info_for_driver = expanded_format_list_info.ptr();
+                expanded_format_list = true;
+                EXYNOS_LOGI(
+                    "MagentaFix vkCreateImage expand-format-list format=%d originalCount=%u expandedCount=%u.",
+                    static_cast<int>(pCreateInfo->format),
+                    saved_format_list_count,
+                    static_cast<uint32_t>(expanded.size()));
+            }
         }
     }
 
@@ -6886,7 +6924,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
                 pCreateInfo->extent.depth,
                 pCreateInfo->usage);
         }
-        if (stripped_format_list) {
+        if (expanded_format_list) {
             std::lock_guard<std::shared_mutex> guard(g_lock);
             auto it = g_tracked_images.find(dispatch_key(*pImage));
             if (it != g_tracked_images.end()) {
