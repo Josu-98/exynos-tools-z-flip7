@@ -6897,14 +6897,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFramebuffer(
     const VkFramebufferCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
     VkFramebuffer* pFramebuffer) {
-    EXYNOS_LOGI(
-        "vkCreateFramebuffer wrapper: enter device=%p attachments=%u width=%u height=%u layers=%u.",
-        reinterpret_cast<void*>(device),
-        pCreateInfo ? pCreateInfo->attachmentCount : 0u,
-        pCreateInfo ? pCreateInfo->width : 0u,
-        pCreateInfo ? pCreateInfo->height : 0u,
-        pCreateInfo ? pCreateInfo->layers : 0u);
-
     DeviceDispatch dispatch{};
     void* dev_raw_key = device_key(device);
     void* dev_dispatch_key = dispatch_key(device);
@@ -6927,13 +6919,6 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFramebuffer(
         }
         dispatch = it->second;
         backend_create_framebuffer = dispatch.create_framebuffer;
-        EXYNOS_LOGI(
-            "vkCreateFramebuffer wrapper: lookup hit device=%p rawKey=%p dispatchKey=%p source=%s createFramebuffer=%p.",
-            reinterpret_cast<void*>(device),
-            dev_raw_key,
-            dev_dispatch_key,
-            dispatch_source,
-            reinterpret_cast<void*>(backend_create_framebuffer));
     }
 
     if (!backend_create_framebuffer) {
@@ -6948,13 +6933,13 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateFramebuffer(
     auto create_info_copy = clone_framebuffer_create_info(pCreateInfo);
     VkResult result =
         backend_create_framebuffer(device, create_info_copy.ptr(), pAllocator, pFramebuffer);
-    EXYNOS_LOGI(
-        "vkCreateFramebuffer wrapper: result=%d device=%p framebuffer=%p.",
-        static_cast<int>(result),
-        reinterpret_cast<void*>(device),
-        result == VK_SUCCESS && pFramebuffer
-            ? reinterpret_cast<void*>(*pFramebuffer)
-            : nullptr);
+    if (result != VK_SUCCESS) {
+        EXYNOS_LOGW(
+            "vkCreateFramebuffer wrapper: result=%d device=%p framebuffer=%p.",
+            static_cast<int>(result),
+            reinterpret_cast<void*>(device),
+            pFramebuffer ? reinterpret_cast<void*>(*pFramebuffer) : nullptr);
+    }
     return result;
 }
 
