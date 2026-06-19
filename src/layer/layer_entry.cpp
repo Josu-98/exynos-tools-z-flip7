@@ -7044,6 +7044,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(
             }
         }
         if (it_image != g_tracked_images.end() &&
+            it_image->second.has_format_list &&
             pCreateInfo->format != it_image->second.format &&
             !format_list_contains_view) {
             const VkImageViewCreateInfo* rewrite_source =
