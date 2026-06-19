@@ -5024,6 +5024,43 @@ void warn_b10g11r11_3d_query_rejected_once(const char* api_name, const VkPhysica
     }
 }
 
+bool should_reject_b10g11r11_3d_image_create(
+    VkPhysicalDevice physicalDevice,
+    const VkImageCreateInfo* info) {
+    if (!info ||
+        physicalDevice == VK_NULL_HANDLE ||
+        !is_xclipse_physical(dispatch_key(physicalDevice))) {
+        return false;
+    }
+    if (info->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+        info->imageType != VK_IMAGE_TYPE_3D) {
+        return false;
+    }
+    return (info->usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
+                           VK_IMAGE_USAGE_STORAGE_BIT |
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                           VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) != 0;
+}
+
+VkResult fail_b10g11r11_3d_image_create(const VkImageCreateInfo& info) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) {
+        EXYNOS_LOGW(
+            "vkCreateImage rejecting B10G11R11 3D image on Xclipse "
+            "(extent=%ux%ux%u mips=%u layers=%u usage=0x%x flags=0x%x) "
+            "to force renderer fallback for magenta texture investigation.",
+            info.extent.width,
+            info.extent.height,
+            info.extent.depth,
+            info.mipLevels,
+            info.arrayLayers,
+            static_cast<unsigned>(info.usage),
+            static_cast<unsigned>(info.flags));
+    }
+    return VK_ERROR_FORMAT_NOT_SUPPORTED;
+}
+
 VkResult fail_b10g11r11_3d_image_format_query(
     const char* api_name,
     const VkPhysicalDeviceImageFormatInfo2& info,
@@ -6590,6 +6627,10 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(
     const bool has_instance_dispatch =
         physical_device != VK_NULL_HANDLE &&
         get_instance_dispatch_for_physical(physical_device, &instance_dispatch, nullptr);
+
+    if (should_reject_b10g11r11_3d_image_create(physical_device, pCreateInfo)) {
+        return fail_b10g11r11_3d_image_create(*pCreateInfo);
+    }
 
     if (physical_device != VK_NULL_HANDLE && pCreateInfo && is_bcn_format(pCreateInfo->format)) {
         if (has_instance_dispatch) {
