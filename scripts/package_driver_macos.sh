@@ -10,7 +10,6 @@ display_version="${2:-dev}"
 dist_dir="$repo_root/dist"
 release_dir="$dist_dir/$release_name"
 zip_path="$dist_dir/$release_name.zip"
-backend_path="$release_dir/vulkan.samsung.so"
 hal_so="$repo_root/build-android/libVortekXclipseHal.so"
 layer_so="$repo_root/build-android/libVkLayer_VortekXclipse.so"
 layer_json="$repo_root/build-android/VkLayer_vortek_xclipse.json"
@@ -27,11 +26,11 @@ cat > "$release_dir/meta.json" <<JSON
 {
   "schemaVersion": 1,
   "name": "Vortek Xclipse Z Flip7 ${display_version}",
-  "description": "Samsung Xclipse standalone Vulkan shim with Vortek pipeline and compatibility hooks.",
+  "description": "Vulkan compatibility driver for Samsung Xclipse 950.",
   "author": "Vortek / ExynosTools",
   "packageVersion": "${display_version}",
   "vendor": "SAMSUNG",
-  "driverVersion": "Vortek Xclipse ${display_version} shim over Samsung Vulkan",
+  "driverVersion": "Vortek Xclipse ${display_version}",
   "minApi": 35,
   "libraryName": "libVortekXclipseHal.so",
   "layerLibrary": "libVkLayer_VortekXclipse.so"
@@ -41,11 +40,9 @@ cp "$layer_json" "$release_dir/VkLayer_vortek_xclipse.json"
 cp "$hal_so" "$release_dir/libVortekXclipseHal.so"
 cp "$layer_so" "$release_dir/libVkLayer_VortekXclipse.so"
 
-adb pull /vendor/lib64/hw/vulkan.samsung.so "$backend_path"
-
 (
   cd "$release_dir"
-  zip -q -r "$zip_path" meta.json VkLayer_vortek_xclipse.json vulkan.samsung.so libVortekXclipseHal.so libVkLayer_VortekXclipse.so
+  zip -q -r "$zip_path" meta.json VkLayer_vortek_xclipse.json libVortekXclipseHal.so libVkLayer_VortekXclipse.so
 )
 
 echo "RELEASE_DIR=$release_dir"

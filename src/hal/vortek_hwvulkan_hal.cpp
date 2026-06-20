@@ -68,10 +68,22 @@ bool load_backend() {
     }
 
     const std::string shim_dir = own_library_dir();
-    g_backend.path = shim_dir.empty() ? "vulkan.samsung.so" : shim_dir + "/vulkan.samsung.so";
-
-    VORTEK_HAL_LOGI("Loading Samsung Vulkan HAL backend from %s", g_backend.path.c_str());
-    g_backend.handle = dlopen(g_backend.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    g_backend.handle = nullptr;
+    if (!shim_dir.empty()) {
+        g_backend.path = shim_dir + "/vulkan.samsung.so";
+        VORTEK_HAL_LOGI("Loading Samsung Vulkan HAL backend from %s", g_backend.path.c_str());
+        g_backend.handle = dlopen(g_backend.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!g_backend.handle) {
+        g_backend.path = "/vendor/lib64/hw/vulkan.samsung.so";
+        VORTEK_HAL_LOGI("Falling back to device system backend: %s", g_backend.path.c_str());
+        g_backend.handle = dlopen(g_backend.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!g_backend.handle) {
+        g_backend.path = "vulkan.samsung.so";
+        VORTEK_HAL_LOGI("Falling back to default search: %s", g_backend.path.c_str());
+        g_backend.handle = dlopen(g_backend.path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
     if (!g_backend.handle) {
         VORTEK_HAL_LOGE("dlopen backend failed: %s", dlerror());
         return false;
